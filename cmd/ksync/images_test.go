@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -15,17 +17,12 @@ func TestNormalizeRef(t *testing.T) {
 		repo, full string
 		ok         bool
 	}{
-		// Short docker.io refs gain the implied library/ and registry, matching
-		// what containerd stores.
 		{"redis:7", "docker.io/library/redis", "docker.io/library/redis:7", true},
 		{"alpine", "docker.io/library/alpine", "docker.io/library/alpine:latest", true},
 		{"localstack/localstack:4.0", "docker.io/localstack/localstack", "docker.io/localstack/localstack:4.0", true},
-		// A fully-qualified ref is left as-is apart from an implied :latest.
 		{"ghcr.io/team-a/api:v1", "ghcr.io/team-a/api", "ghcr.io/team-a/api:v1", true},
 		{"docker.elastic.co/elasticsearch/elasticsearch:8.13.0", "docker.elastic.co/elasticsearch/elasticsearch", "docker.elastic.co/elasticsearch/elasticsearch:8.13.0", true},
-		// Digest refs keep the digest; no :latest is added.
 		{"ghcr.io/team-a/api@sha256:" + zeroDigest, "ghcr.io/team-a/api", "ghcr.io/team-a/api@sha256:" + zeroDigest, true},
-		// Surrounding whitespace (e.g. a trailing newline from a list) is trimmed.
 		{"  redis:7\n", "docker.io/library/redis", "docker.io/library/redis:7", true},
 		{"", "", "", false},
 		{"NOT AN IMAGE", "", "", false},
@@ -41,12 +38,12 @@ func TestNormalizeRef(t *testing.T) {
 func TestImageSet(t *testing.T) {
 	built := map[string]bool{"ghcr.io/team-a/api": true}
 	s := newImageSet(built)
-	s.add("redis:7")                   // short -> canonical
-	s.add("redis:7")                   // duplicate collapses
-	s.add("ghcr.io/team-a/api:devtag") // built repo dropped whatever the tag
-	s.add("alpine")                    // gains :latest
-	s.add("")                          // unparseable ignored
-	s.add("@@@")                       // unparseable ignored
+	s.add("redis:7")
+	s.add("redis:7")
+	s.add("ghcr.io/team-a/api:devtag")
+	s.add("alpine")
+	s.add("")
+	s.add("@@@")
 
 	got := s.sorted()
 	want := []string{"docker.io/library/alpine:latest", "docker.io/library/redis:7"}
@@ -128,5 +125,47 @@ func TestAddPodImages_BuiltRepos(t *testing.T) {
 	}
 }
 
-// zeroDigest is a syntactically valid 64-hex sha256 digest for the digest-ref case.
 const zeroDigest = "0000000000000000000000000000000000000000000000000000000000000000"
+
+func TestImagesOfflineReportsPatchedRef(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"kustomization.yaml": "resources: [pod.yaml]\n",
+		"pod.yaml": `apiVersion: v1
+kind: Pod
+metadata: {name: shop}
+spec:
+  containers: [{name: shop, image: 'redis:7'}]
+`,
+		"ksync.yaml": `allowedContexts: [prod-cluster]
+apps:
+  - name: shop
+    path: .
+    patches:
+      - target: {kind: Pod, name: shop}
+        patch: '[{"op":"replace","path":"/spec/containers/0/image","value":"redis:8"}]'
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := os.CreateTemp(dir, "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stdout := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = stdout }()
+	if err := executeKsync(t, "images", "--offline-render", "-f", filepath.Join(dir, "ksync.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "docker.io/library/redis:8\n" {
+		t.Errorf("images must list only the patched reference: got %q", got)
+	}
+}

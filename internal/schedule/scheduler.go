@@ -1,37 +1,21 @@
-// Package schedule decides when dirty apps run: it debounces change bursts,
-// coalesces them into single runs, serializes runs per app while letting
-// independent apps run in parallel (bounded), gates dependents on their
-// `needs` edges, and schedules retries with exponential backoff after
-// failures.
-//
-// The Scheduler is a pure state machine — callers feed it events
-// (MarkDirty, Finish) and time, and poll StartDue/NextDeadline. It does no
-// I/O and starts no goroutines, which is what makes the watch loop's timing
-// behavior unit-testable; it is not safe for concurrent use (the watch loop
-// drives it from one goroutine). The watch loop runs two of them — one for
-// the needs-free build phase and one for the needs-gated deploy phase — so a
-// deploy can additionally wait on the loop's own state (its image still
-// building) via the optional external gate (SetExternalBlock).
+// Package schedule coalesces changes and schedules runs and retries.
+// Callers supply events and time. A Scheduler is not safe for concurrent use.
 package schedule
 
 import "time"
 
-// App declares one schedulable app and its dependency edges (config has
-// already validated that the edges form a DAG).
+// Needs must form a DAG. Config validation checks this before scheduling.
 type App struct {
 	Name  string
 	Needs []string
 }
 
-// Options shape the scheduling behavior. Zero values mean: run immediately
-// (no debounce), unlimited parallelism, immediate uncapped retries.
 type Options struct {
-	// Debounce is the quiet period after the last change before a run starts.
+	// Debounce starts at the last change.
 	Debounce time.Duration
-	// MaxParallel caps concurrently running apps; 0 means no cap.
+	// A nonpositive MaxParallel means no limit.
 	MaxParallel int
-	// RetryBase is the delay before the first retry after a failure; it
-	// doubles per consecutive failure, capped at RetryMax (when set).
+	// RetryBase is the first retry delay. Later delays double up to RetryMax or the hard ceiling.
 	RetryBase time.Duration
 	RetryMax  time.Duration
 }
@@ -44,18 +28,11 @@ type appState struct {
 	attempts int
 }
 
-// Scheduler tracks the dirty/running state of all apps.
 type Scheduler struct {
-	opts    Options
-	order   []string // declaration order, the iteration and priority order
-	apps    map[string]*appState
-	running int
-	// extBlock is an optional gate beyond `needs`: it reports whether an app
-	// cannot start yet for a reason the scheduler does not model. The deploy
-	// scheduler uses it to wait while the app's image is still building. Like
-	// `blocked`, it clears on an event (a build result re-polls StartDue), not
-	// on time, so deadlines of externally-blocked apps are kept out of
-	// NextDeadline to avoid a hot poll loop.
+	opts     Options
+	order    []string
+	apps     map[string]*appState
+	running  int
 	extBlock func(name string) bool
 }
 
@@ -68,20 +45,14 @@ func New(opts Options, apps []App) *Scheduler {
 	return s
 }
 
-// SetExternalBlock installs the optional external gate (see Scheduler.extBlock).
-// It is evaluated synchronously inside StartDue/NextDeadline, so the predicate
-// may read state the same goroutine owns without locking. A nil fn clears it.
+// StartDue and NextDeadline call fn synchronously, so it can read caller-owned state. Nil clears it.
 func (s *Scheduler) SetExternalBlock(fn func(name string) bool) { s.extBlock = fn }
 
-// externallyBlocked reports whether the external gate currently holds name back.
 func (s *Scheduler) externallyBlocked(name string) bool {
 	return s.extBlock != nil && s.extBlock(name)
 }
 
-// MarkDirty records a change to app name at time now. Each call slides the
-// app's run deadline to now+Debounce, so a burst of events coalesces into one
-// run. It also resets the retry backoff: the content changed, so the failure
-// streak no longer describes what will be run.
+// Each edit restarts the debounce period and resets backoff because the failed input has changed.
 func (s *Scheduler) MarkDirty(name string, now time.Time) {
 	st, ok := s.apps[name]
 	if !ok {
@@ -92,13 +63,8 @@ func (s *Scheduler) MarkDirty(name string, now time.Time) {
 	st.attempts = 0
 }
 
-// StartDue returns the apps whose run should start now, marking them as
-// running. An app is due when it is dirty, not already running, past its
-// deadline, within the parallelism cap, and none of its needs have pending
-// work. Apps are considered in declaration order.
-//
-// Callers must report each returned app back via Finish, and should call
-// StartDue again after every MarkDirty, Finish, or deadline expiry.
+// StartDue starts eligible apps in declaration order. Match each start with a Finish.
+// Poll again after changes, completions, external gate changes, and deadline expiry.
 func (s *Scheduler) StartDue(now time.Time) []string {
 	var started []string
 	for _, name := range s.order {
@@ -117,8 +83,6 @@ func (s *Scheduler) StartDue(now time.Time) []string {
 	return started
 }
 
-// blocked reports whether a dependency still has pending work; the dependent
-// waits so it never syncs against a half-updated dependency.
 func (s *Scheduler) blocked(st *appState) bool {
 	for _, dep := range st.needs {
 		if ds, ok := s.apps[dep]; ok && (ds.dirty || ds.running) {
@@ -128,11 +92,8 @@ func (s *Scheduler) blocked(st *appState) bool {
 	return false
 }
 
-// Finish records the completion of a run started via StartDue. A failure
-// re-dirties the app with an exponential-backoff deadline — unless an edit
-// during the run already scheduled a sooner one — and returns the app's new
-// attempt count and that backoff delay so the caller can report the pending
-// retry. A success returns (0, 0).
+// Finish returns (0, 0) on success or the attempt count and retry delay on failure.
+// An edit during a failed run keeps its earlier deadline.
 func (s *Scheduler) Finish(name string, ok bool, now time.Time) (attempts int, retryIn time.Duration) {
 	st, found := s.apps[name]
 	if !found || !st.running {
@@ -154,8 +115,6 @@ func (s *Scheduler) Finish(name string, ok bool, now time.Time) (attempts int, r
 	return st.attempts, retryIn
 }
 
-// hardBackoffCeiling bounds the doubling loop when RetryMax is unset, both as
-// a sane upper limit and as an overflow guard.
 const hardBackoffCeiling = 24 * time.Hour
 
 func (s *Scheduler) retryDelay(attempts int) time.Duration {
@@ -173,12 +132,8 @@ func (s *Scheduler) retryDelay(attempts int) time.Duration {
 	return min(d, max)
 }
 
-// NextDeadline returns the earliest deadline among apps that can actually run
-// when it elapses, so the caller knows when to poll StartDue next. Running,
-// needs-blocked, and externally-blocked apps are excluded: a blocked app's
-// deadline is already in the past while its dependency runs, so reporting it
-// would make the caller's timer fire immediately and spin until the
-// dependency's Finish — which is itself the event that re-polls StartDue.
+// NextDeadline skips running and blocked apps. Only an event clears a block,
+// so waking on a blocked app's past deadline would spin.
 func (s *Scheduler) NextDeadline() (time.Time, bool) {
 	var earliest time.Time
 	found := false
@@ -200,7 +155,7 @@ func (s *Scheduler) Running(name string) bool {
 	return ok && st.running
 }
 
-// Idle reports whether no app is dirty or running.
+// Idle means no app is dirty or running.
 func (s *Scheduler) Idle() bool {
 	if s.running > 0 {
 		return false

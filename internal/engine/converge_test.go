@@ -20,11 +20,6 @@ func result(group, kind, ns, name string, status common.ResultCode, hookPhase co
 	}
 }
 
-// stripFailedResults must drop exactly the completed-unsuccessful tasks so they
-// are re-attempted, while keeping succeeded resources and completed hooks — the
-// lever the convergence retry depends on. A failed hook is the subtle case: its
-// Status is Synced (the Job applied) but its HookPhase is Failed (the Job ran
-// and failed), so it must be dropped by HookPhase, not Status.
 func TestStripFailedResults(t *testing.T) {
 	okRes := result("apps", "Deployment", "team-a", "api", common.ResultCodeSynced, common.OperationSucceeded, "")
 	failedApply := result("route.gateway.example.com", "Route", "team-a", "main", common.ResultCodeSyncFailed, common.OperationError, "no matches for kind")
@@ -48,12 +43,6 @@ func TestStripFailedResults(t *testing.T) {
 	}
 }
 
-// failedResult is the one "did this task fail" predicate shared by the strip,
-// the retry reason, and the backoff progress set. It must catch every failure
-// shape and no success: an apply failure (SyncFailed status / Error phase), a
-// failed hook (Synced status but Failed phase — the case Status alone misses), a
-// dry-run/permission failure (SyncFailed status, empty phase), while a succeeded
-// resource, a completed-successful hook, and a still-pending task are not failed.
 func TestFailedResult(t *testing.T) {
 	cases := []struct {
 		name string
@@ -74,11 +63,6 @@ func TestFailedResult(t *testing.T) {
 	}
 }
 
-// A failed PostSync hook (Status Synced, HookPhase Failed) is a supported retry
-// case, so its detail must reach both the retry reason and the backoff's failing
-// set — keyed off HookPhase, not Status (which stays Synced). Keyed off Status
-// alone the reason went generic and the failing set was empty, resetting the
-// backoff every attempt.
 func TestFailureReasonAndKeys_IncludeFailedHook(t *testing.T) {
 	failedHook := result("batch", "Job", "team-a", "migrate", common.ResultCodeSynced, common.OperationFailed, "backoff limit reached")
 
@@ -94,10 +78,6 @@ func TestFailureReasonAndKeys_IncludeFailedHook(t *testing.T) {
 	}
 }
 
-// missingReapply paces the re-apply of a persistently-Missing target: it fires
-// on the Nth Missing poll, then backs the interval off by doubling — clamped at
-// missingReapplyMax, the case that overshot to 48 before the clamp. reset returns
-// it to the initial budget.
 func TestMissingReapply(t *testing.T) {
 	m := newMissingReapply()
 	var intervals []int
@@ -109,7 +89,7 @@ func TestMissingReapply(t *testing.T) {
 			polls = 0
 		}
 	}
-	want := []int{3, 6, 12, 24, 30, 30} // missingReapplyPolls, doubling, clamped at missingReapplyMax
+	want := []int{3, 6, 12, 24, 30, 30}
 	for i := range want {
 		if intervals[i] != want[i] {
 			t.Errorf("re-apply interval #%d = %d polls, want %d (doubles, clamped at %d)", i, intervals[i], want[i], missingReapplyMax)
@@ -129,8 +109,6 @@ func TestMissingReapply(t *testing.T) {
 	}
 }
 
-// interruptibleWait returns nil when the delay elapses and the caller's mapped
-// error when ctx ends — so a backoff never swallows a Ctrl-C or a sibling-abort.
 func TestInterruptibleWait(t *testing.T) {
 	if err := interruptibleWait(context.Background(), time.Millisecond, func() error { return errors.New("must not fire on elapse") }); err != nil {
 		t.Errorf("elapsed wait = %v, want nil", err)
@@ -151,7 +129,6 @@ func TestStripResultKeys(t *testing.T) {
 	if len(got) != 1 || got[0].ResourceKey.Name != "cfg" {
 		t.Errorf("stripResultKeys did not drop the named key: %v", got)
 	}
-	// An empty key set is a no-op.
 	if same := stripResultKeys([]common.ResourceSyncResult{a, b}, nil); len(same) != 2 {
 		t.Errorf("empty key set should not drop anything, got %d", len(same))
 	}
@@ -168,11 +145,6 @@ func TestBackoffDelay(t *testing.T) {
 	}
 }
 
-// The backoff climbs while consecutive attempts keep failing and resets to base
-// the moment an attempt makes progress (the failing set strictly shrinks), so a
-// slowly-converging sync is not throttled like a wedged one. retries counts
-// every failed attempt regardless, for the user-facing "(N retries)" and the
-// timeout message.
 func TestConvergenceBackoffAndReset(t *testing.T) {
 	c := newConvergence(time.Second, 30*time.Second)
 	both := []string{"Route/main", "Route/other"}
@@ -186,9 +158,8 @@ func TestConvergenceBackoffAndReset(t *testing.T) {
 	if d := c.fail(both, "two failing"); d != 4*time.Second {
 		t.Errorf("third no-progress delay = %s, want 4s", d)
 	}
-	// One of the two resources recovered: progress → backoff resets to base.
 	if d := c.fail([]string{"Route/main"}, "one failing"); d != time.Second {
-		t.Errorf("delay after progress = %s, want reset to 1s", d)
+		t.Errorf("strictly shrinking the failing set must reset backoff to base: got %s, want 1s", d)
 	}
 	if c.retries != 4 {
 		t.Errorf("retries = %d, want 4 (every failed attempt counts)", c.retries)
@@ -204,11 +175,11 @@ func TestStrictSubset(t *testing.T) {
 		a, b map[string]struct{}
 		want bool
 	}{
-		{set("a"), set("a", "b"), true},       // shrank
-		{set("a", "b"), set("a", "b"), false}, // same — not strict
-		{set("a", "c"), set("a", "b"), false}, // different member, not a subset
-		{set(), set("a"), true},               // emptied — progress
-		{set("a", "b"), set("a"), false},      // grew
+		{set("a"), set("a", "b"), true},
+		{set("a", "b"), set("a", "b"), false},
+		{set("a", "c"), set("a", "b"), false},
+		{set(), set("a"), true},
+		{set("a", "b"), set("a"), false},
 	}
 	for _, tc := range cases {
 		if got := strictSubset(tc.a, tc.b); got != tc.want {
@@ -236,10 +207,6 @@ func TestOperationFailed(t *testing.T) {
 	}
 }
 
-// notConverged distinguishes the app's own deadline (a real timeout → the typed
-// error the command layer turns into a diagnostic dump) from any other
-// cancellation (Ctrl-C or a sibling app's failure aborting the run → a clean
-// interrupt). Mis-mapping either way is a misleading exit.
 func TestNotConverged(t *testing.T) {
 	timeoutErr := &TimeoutError{App: "shop"}
 
@@ -257,8 +224,6 @@ func TestNotConverged(t *testing.T) {
 	}
 }
 
-// FailFast (destroy) surfaces the failure reason verbatim, and never an empty
-// message even when the engine supplied none.
 func TestFailFastError(t *testing.T) {
 	if got := failFastError("webhook denied the delete").Error(); got != "webhook denied the delete" {
 		t.Errorf("failFastError = %q, want the reason verbatim", got)
@@ -272,7 +237,6 @@ func TestFailureReason(t *testing.T) {
 	failed := result("route.gateway.example.com", "Route", "team-a", "main", common.ResultCodeSyncFailed, common.OperationError, `no matches for kind "Route"`)
 	other := result("apps", "Deployment", "team-a", "api", common.ResultCodeSyncFailed, common.OperationError, "admission webhook denied")
 
-	// Per-resource failures win over the phase message and stay on one line.
 	got := failureReason("one or more tasks failed", []common.ResourceSyncResult{failed, other})
 	for _, want := range []string{"Route", "main", "no matches for kind", "Deployment", "admission webhook denied"} {
 		if !strings.Contains(got, want) {
@@ -282,7 +246,6 @@ func TestFailureReason(t *testing.T) {
 	if strings.Contains(got, "\n") {
 		t.Errorf("failureReason must stay one logical line, got %q", got)
 	}
-	// With no failed result, fall back to the phase message.
 	if got := failureReason("namespace not found", nil); got != "namespace not found" {
 		t.Errorf("failureReason fallback = %q, want the phase message", got)
 	}
@@ -305,10 +268,6 @@ func TestHasMissingAndKeys(t *testing.T) {
 	}
 }
 
-// The timeout message must name the retry count and the last real failure, so a
-// sync that timed out after repeated apply failures reports the cause, not just
-// the symptom — while the no-retry cases keep their original wording (existing
-// callers and tests depend on it).
 func TestTimeoutError_ReportsRetriesAndLastFailure(t *testing.T) {
 	withRetries := &TimeoutError{
 		App:         "shop",
@@ -323,12 +282,10 @@ func TestTimeoutError_ReportsRetriesAndLastFailure(t *testing.T) {
 		}
 	}
 
-	// One retry reads "1 retry" (singular).
 	if one := (&TimeoutError{App: "shop", Retries: 1, LastFailure: "x"}).Error(); !strings.Contains(one, "after 1 retry") || strings.Contains(one, "retries") {
 		t.Errorf("single-retry message %q should say '1 retry'", one)
 	}
 
-	// No retries, no pending: the original wording is preserved.
 	if none := (&TimeoutError{App: "shop"}).Error(); none != `sync of "shop" timed out before converging` {
 		t.Errorf("no-retry message = %q, want the original", none)
 	}

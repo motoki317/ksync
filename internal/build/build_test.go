@@ -24,8 +24,6 @@ func TestDevTag(t *testing.T) {
 	if want := "ksync-" + fpHash(fp); tag != want {
 		t.Errorf("devTag = %q, want %q", tag, want)
 	}
-	// Deterministic for identical content, changes when content changes — the
-	// property that makes unchanged rebuilds not roll pods.
 	if t2, _ := devTag(fp); t2 != tag {
 		t.Error("devTag is not deterministic")
 	}
@@ -37,7 +35,6 @@ func TestDevTag(t *testing.T) {
 	}
 }
 
-// fpHash mirrors devTag's hashing so tests can assert the exact dev tag.
 func fpHash(fingerprint string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(fingerprint)))
 	return hex.EncodeToString(sum[:])[:12]
@@ -49,9 +46,6 @@ type call struct {
 	argv []string
 }
 
-// fakeExec scripts process execution: it answers `docker image inspect` (the
-// fingerprint query) with the given fingerprint string, which ksync hashes into
-// the dev tag.
 func fakeExec(calls *[]call, fingerprint string, failOn func(argv []string) error) ExecFunc {
 	return func(_ context.Context, dir string, env []string, argv []string, stdout, _ io.Writer) error {
 		*calls = append(*calls, call{dir: dir, env: env, argv: argv})
@@ -92,8 +86,6 @@ func TestBuilder_DockerfileBuild(t *testing.T) {
 	if bld.dir != ctxDir {
 		t.Errorf("build dir = %q, want the context", bld.dir)
 	}
-	// --provenance=false drops the default attestation. ksync no longer trusts
-	// the image ID for content addressing (it drifts), so there is no --iidfile.
 	for _, want := range []string{"docker", "build", "--provenance=false", "-f", b.Dockerfile, ctxDir} {
 		if !slices.Contains(bld.argv, want) {
 			t.Errorf("build argv %v missing %q", bld.argv, want)
@@ -102,8 +94,6 @@ func TestBuilder_DockerfileBuild(t *testing.T) {
 	if slices.Contains(bld.argv, "--iidfile") {
 		t.Errorf("build argv %v must not use --iidfile (ksync fingerprints the built image instead)", bld.argv)
 	}
-	// Retagging must go through the temp name: the containerd image store
-	// does not resolve config digests in `docker tag`.
 	tmpRef := "example.com/team-a/api-b:ksync-build"
 	if !slices.Contains(bld.argv, tmpRef) {
 		t.Errorf("build argv %v missing temp tag %q", bld.argv, tmpRef)
@@ -169,15 +159,11 @@ func TestBuilder_BuildGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildGroup: %v", err)
 	}
-	// Both images share the fake fingerprint, so they share a dev tag — valid,
-	// since they are distinct repositories (a monorepo's services likewise
-	// share layers and differ only by image name).
 	tag := "ksync-" + fpHash(fingerprint)
 	want := []string{"ghcr.io/team-a/api-b:" + tag, "ghcr.io/team-a/api-c:" + tag}
 	if !slices.Equal(refs, want) {
 		t.Errorf("refs = %v, want %v", refs, want)
 	}
-	// One bulk command + per image (inspect, tag): 1 + 2*2 = 5 calls.
 	if len(calls) != 5 {
 		t.Fatalf("calls = %d, want 5 (1 command + 2x(inspect, tag))", len(calls))
 	}
@@ -188,13 +174,10 @@ func TestBuilder_BuildGroup(t *testing.T) {
 	if cmd.dir != ctxDir {
 		t.Errorf("command dir = %q, want the shared context", cmd.dir)
 	}
-	// The command learns its targets from $KSYNC_IMAGES — the newline-separated
-	// temp refs it must produce — not $KSYNC_IMAGE.
 	wantImages := "KSYNC_IMAGES=ghcr.io/team-a/api-b:ksync-build\nghcr.io/team-a/api-c:ksync-build"
 	if !slices.Contains(cmd.env, wantImages) {
 		t.Errorf("command env = %v, must carry %q", cmd.env, wantImages)
 	}
-	// Each image is content-tagged from its own temp name.
 	if got := calls[2].argv; !slices.Equal(got, []string{"docker", "tag", "ghcr.io/team-a/api-b:ksync-build", want[0]}) {
 		t.Errorf("api-b tag argv = %v", got)
 	}
@@ -246,8 +229,6 @@ func TestBuilder_BuildFailureStopsBeforeTagging(t *testing.T) {
 		t.Errorf("calls = %d, want 1 — a failed build must not tag anything", len(calls))
 	}
 }
-
-// --- watch scope ---
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
@@ -302,10 +283,10 @@ func TestWatchScope_DockerignoreScopesWatching(t *testing.T) {
 	}
 	watched := []string{
 		filepath.Join(ctxDir, "src", "main.rs"),
-		filepath.Join(ctxDir, "keep.md"),       // negation
-		dockerfile,                             // always image-relevant, even when dockerignored
-		filepath.Join(ctxDir, ".dockerignore"), // editing it changes the context
-		"/elsewhere/unrelated",                 // outside the context
+		filepath.Join(ctxDir, "keep.md"),
+		dockerfile,
+		filepath.Join(ctxDir, ".dockerignore"),
+		"/elsewhere/unrelated",
 	}
 	for _, p := range watched {
 		if s.Ignored(p) {
@@ -352,9 +333,6 @@ func TestWatchScope_DockerfileSpecificIgnoreFileWins(t *testing.T) {
 	}
 }
 
-// watchIgnore must exclude a path from change detection without it being in a
-// .dockerignore — the staged-build-output case (a host-compiled binary the
-// Dockerfile COPYs) that would otherwise self-trigger an endless rebuild loop.
 func TestWatchScope_WatchIgnoreExcludesStagedOutputs(t *testing.T) {
 	ctxDir := t.TempDir()
 	dockerfile := filepath.Join(ctxDir, "Dockerfile")
@@ -369,8 +347,6 @@ func TestWatchScope_WatchIgnoreExcludesStagedOutputs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WatchScope: %v", err)
 	}
-	// The staged binary the Dockerfile COPYs: in the context, but its writes
-	// must not dirty the build.
 	staged := filepath.Join(ctxDir, "apps", "api-b", ".zigbuild", "arm64", "server")
 	if !s.Ignored(staged) {
 		t.Errorf("Ignored(%s) = false, want true (staged output must not re-trigger)", staged)
@@ -378,7 +354,6 @@ func TestWatchScope_WatchIgnoreExcludesStagedOutputs(t *testing.T) {
 	if !s.SkipDir(filepath.Join(ctxDir, "apps", "api-b", ".zigbuild")) {
 		t.Error("SkipDir(.zigbuild) = false, want true (prune the output dir)")
 	}
-	// Real source under the same watch root still dirties the build.
 	src := filepath.Join(ctxDir, "apps", "api-b", "src", "main.rs")
 	if s.Ignored(src) {
 		t.Errorf("Ignored(%s) = true, want false (source must still dirty)", src)
@@ -404,5 +379,17 @@ func TestWatchScope_ExplicitWatchPathsNarrowRoots(t *testing.T) {
 		if !slices.Contains(s.Roots, want) {
 			t.Errorf("Roots = %v, must contain %s", s.Roots, want)
 		}
+	}
+}
+
+func TestWatchScope_WatchIgnoreWinsOverReinclusion(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, ".dockerignore"), "out\n!out/keep\n")
+	s, err := WatchScope(config.Build{Context: dir, WatchIgnore: []string{"out/keep"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Ignored(filepath.Join(dir, "out", "keep")) {
+		t.Error("watchIgnore must win over a dockerignore re-inclusion")
 	}
 }

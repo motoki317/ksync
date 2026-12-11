@@ -1,8 +1,4 @@
-// Package render builds kustomization directories into Kubernetes objects
-// with the same semantics as the kustomize invocation production ArgoCD
-// setups use: `kustomize build --enable-helm --load-restrictor
-// LoadRestrictionsNone`. Renderer rationale and the version-pinning contract:
-// docs/ADR/20260612-in-process-kustomize-renderer.md.
+// Package render matches kustomize build --enable-helm --load-restrictor LoadRestrictionsNone.
 package render
 
 import (
@@ -24,16 +20,8 @@ import (
 // Image is one image override, with kustomize `images:` field semantics.
 type Image = types.Image
 
-// imageFieldSpecs mirrors the default field specs of kustomize's builtin
-// images transformer (api/internal/konfig/builtinpluginconsts). Together with
-// the recursive containers/initContainers filter below they make SetImages
-// behave exactly like an `images:` entry in the kustomization. Replicated
-// because kustomize keeps the canonical list in an internal package.
-//
-// A kustomization may extend these through its `configurations:` files (see
-// configImageFieldSpecs); SetImages appends those so a built image is rewritten
-// at non-standard paths too — e.g. a CRD's spec/templates/container/image —
-// matching kustomize's own images transformer.
+// Kustomize keeps its built-in image field specs in an internal package. Mirror them here
+// so SetImages can apply the same rules along with the app’s configurations.
 var imageFieldSpecs = types.FsSlice{
 	{Path: "spec/containers[]/image", CreateIfNotPresent: true},
 	{Path: "spec/initContainers[]/image", CreateIfNotPresent: true},
@@ -43,21 +31,14 @@ var imageFieldSpecs = types.FsSlice{
 	{Path: "spec/template/spec/volumes[]/image/reference", CreateIfNotPresent: true},
 }
 
-// Options configures a Renderer.
 type Options struct {
-	// HelmCommand is the binary used for helmCharts inflation; empty means
-	// "helm" from PATH.
+	// HelmCommand defaults to helm on PATH.
 	HelmCommand string
-	// ClientRenderCommand is the binary used to inflate helmCharts for an app
-	// rendered with Render(dir, clientRender=true) — a no-lookup `helm template`
-	// that keeps cluster capabilities but skips the server-side dry-run. Empty
-	// falls back to HelmCommand, so an offline renderer (both empty → plain helm)
-	// renders every app the same way.
+	// ClientRenderCommand templates charts with cluster capabilities but without lookup
+	// or server-side dry-run. If empty, client renders use HelmCommand.
 	ClientRenderCommand string
 }
 
-// helmCommand picks the helm binary for one render: the client-render command
-// when that app opted in and the command is configured, else the default.
 func (o Options) helmCommand(clientRender bool) string {
 	if clientRender && o.ClientRenderCommand != "" {
 		return o.ClientRenderCommand
@@ -65,44 +46,27 @@ func (o Options) helmCommand(clientRender bool) string {
 	return o.HelmCommand
 }
 
-// Result is the rendered output of one kustomization directory.
 type Result struct {
-	// Objects are the rendered resources in build order, decoded for the sync
-	// engine.
-	Objects []*unstructured.Unstructured
-	resMap  resmap.ResMap
-	// extraImageFieldSpecs are the image field specs the kustomization declares
-	// via `configurations:` (beyond the builtin imageFieldSpecs). Captured at
-	// Render time, where the kustomization directory is known, and applied by
-	// SetImages so dynamic dev tags reach the extra paths.
+	// Objects holds the decoded resources in build order.
+	Objects              []*unstructured.Unstructured
+	resMap               resmap.ResMap
 	extraImageFieldSpecs types.FsSlice
 }
 
-// YAML serializes the multi-document build output, byte-identical to what
-// the kustomize binary would print (the parity contract with ArgoCD). It is
-// a method, not a field: serializing megabytes of YAML costs real time
-// (~170ms measured on a large chart) and only `ksync render` needs it — the
-// sync loop works on Objects.
+// YAML matches the kustomize binary byte for byte. Serialize on demand because the sync
+// loop only needs Objects.
 func (res *Result) YAML() ([]byte, error) {
 	return res.resMap.AsYaml()
 }
 
-// SetImages rewrites matching image references in the rendered output —
-// identical to the user writing `images: [{name, newTag}]` in the
-// kustomization, but in-process so the working tree is never mutated. This is
-// how locally built dev tags are injected before sync.
+// SetImages applies kustomize image overrides in memory without changing the working tree.
 func (res *Result) SetImages(images []Image) error {
-	// Builtin specs plus whatever the kustomization's `configurations:` add, so
-	// CRD-embedded image paths (e.g. a custom resource with a nested container
-	// image) are rewritten too.
 	fieldSpecs := imageFieldSpecs
 	if len(res.extraImageFieldSpecs) > 0 {
 		fieldSpecs = append(append(types.FsSlice{}, imageFieldSpecs...), res.extraImageFieldSpecs...)
 	}
 	for _, img := range images {
-		// The two filters of kustomize's builtin images transformer: the
-		// recursive containers/initContainers walk, then the field specs (which
-		// also cover pod-level OCI volume images and any configurations: paths).
+		// Kustomize applies both filters: the recursive container walk and the image field specs.
 		if err := res.resMap.ApplyFilter(imagetag.LegacyFilter{ImageTag: img}); err != nil {
 			return fmt.Errorf("setting image %s: %w", img.Name, err)
 		}
@@ -119,14 +83,8 @@ func (res *Result) SetImages(images []Image) error {
 	return nil
 }
 
-// forceLocalImagePullPolicy rewrites `imagePullPolicy: Always` to IfNotPresent
-// on every container running an image ksync just built. The injected tag is a
-// content-addressed, local-only ref (`<image>:ksync-<id>`) that exists in no
-// registry, so Always makes the kubelet try to pull it and fail with
-// ErrImagePull/NotFound — even though the image is present locally (and, for
-// separate-store clusters, imported). Only an explicit Always is touched: an
-// omitted policy already defaults to IfNotPresent for the non-:latest dev tag,
-// and Never/IfNotPresent already use the local image.
+// Dev tags exist locally, not in a registry, so an explicit Always makes the pull fail.
+// An omitted policy already defaults to IfNotPresent for these tags.
 func forceLocalImagePullPolicy(objs []*unstructured.Unstructured, images []Image) {
 	built := make(map[string]bool, len(images))
 	for _, img := range images {
@@ -170,12 +128,8 @@ func pinContainers(obj *unstructured.Unstructured, path []string, built map[stri
 	}
 }
 
-// splitImageRef splits an image reference into its repository (registry/name)
-// and tag. A trailing @digest is dropped; a ':' starts the tag only when no '/'
-// follows it (otherwise it is a registry port, e.g. localhost:5000/img); tag is
-// "" when the ref carries only a repo or a digest. This is the plain-string
-// split kustomize's image override matches on — deliberately not
-// distribution/reference, which would canonicalize and diverge from that match.
+// Match kustomize’s literal repository name: canonicalization can change the match.
+// A colon before the last slash denotes a registry port, not a tag.
 func splitImageRef(ref string) (repo, tag string) {
 	if at := strings.IndexByte(ref, '@'); at >= 0 {
 		ref = ref[:at]
@@ -186,15 +140,12 @@ func splitImageRef(ref string) (repo, tag string) {
 	return ref, ""
 }
 
-// imageRepo returns just the repository (registry/name) of an image reference —
-// what kustomize's image override matches on.
 func imageRepo(ref string) string {
 	repo, _ := splitImageRef(ref)
 	return repo
 }
 
-// Renderer renders kustomization directories. It is safe for concurrent use;
-// each Render call builds its own kustomizer.
+// A Renderer is safe to share: each Render call owns its kustomizer.
 type Renderer struct {
 	opts Options
 }
@@ -206,23 +157,17 @@ func New(opts Options) *Renderer {
 	return &Renderer{opts: opts}
 }
 
-// Render builds the kustomization at dir. clientRender selects the no-lookup
-// helm command (see Options.ClientRenderCommand) for this app's chart inflation.
+// Render uses the client-render Helm command only for apps that request it.
 func (r *Renderer) Render(dir string, clientRender bool) (*Result, error) {
 	kOpts := krusty.MakeDefaultOptions()
-	// ReorderOptionUnspecified is what `kustomize build` passes when no
-	// --reorder flag is given (legacy ordering unless the kustomization
-	// declares sortOptions) — required for byte-parity with the binary.
+	// Match the CLI’s default ordering unless the kustomization sets sortOptions.
 	kOpts.Reorder = krusty.ReorderOptionUnspecified
-	// The reference manifest shape keeps shared charts in a chartHome outside
-	// each kustomization root, which the default root-only restriction
-	// rejects; ArgoCD setups using that shape disable load restrictions.
+	// Shared Helm charts can live outside the kustomization root.
 	kOpts.LoadRestrictions = types.LoadRestrictionsNone
 	kOpts.PluginConfig.HelmConfig.Enabled = true
 	kOpts.PluginConfig.HelmConfig.Command = r.opts.helmCommand(clientRender)
 
-	// A fresh kustomizer per call: krusty makes no concurrency promises, and
-	// per-call state is what lets one Renderer serve parallel app renders.
+	// Krusty does not guarantee that callers can share a kustomizer across goroutines.
 	resMap, err := krusty.MakeKustomizer(kOpts).Run(filesys.MakeFsOnDisk(), dir)
 	if err != nil {
 		return nil, fmt.Errorf("rendering %s: %w", dir, cleanRenderError(err))
@@ -239,24 +184,13 @@ func (r *Renderer) Render(dir string, clientRender bool) (*Result, error) {
 	return &Result{Objects: objs, resMap: resMap, extraImageFieldSpecs: extra}, nil
 }
 
-// configImageFieldSpecs returns the image field specs the kustomization at dir
-// declares through its `configurations:` files — the mechanism kustomize's
-// images transformer uses to reach image fields the builtin specs miss, such as
-// a CRD's spec/templates/container/image. SetImages appends
-// them so locally built dev tags are injected there too, keeping parity with
-// `kustomize build` on the same kustomization.
-//
-// It reads only the top-level kustomization's configurations, matching the
-// dev/prod shape where each per-app kustomization references a shared config
-// file; specs contributed by a base or component are not collected.
+// Read extra image paths only from the top-level configurations, not bases or components.
 func configImageFieldSpecs(dir string) (types.FsSlice, error) {
 	kfile, err := findKustomization(dir)
 	if err != nil {
 		return nil, err
 	}
 	if kfile == "" {
-		// Render already built dir, so a kustomization exists; missing here only
-		// under an unrecognized name. Stay silent — the builtin specs still apply.
 		return nil, nil
 	}
 	data, err := os.ReadFile(kfile)
@@ -287,8 +221,6 @@ func configImageFieldSpecs(dir string) (types.FsSlice, error) {
 	return specs, nil
 }
 
-// findKustomization returns the path of the kustomization file in dir, or ""
-// if none of the recognized names is present.
 func findKustomization(dir string) (string, error) {
 	for _, name := range konfig.RecognizedKustomizationFileNames() {
 		p := filepath.Join(dir, name)
@@ -307,10 +239,8 @@ func findKustomization(dir string) (string, error) {
 func objectsFromResMap(resMap resmap.ResMap) ([]*unstructured.Unstructured, error) {
 	objs := make([]*unstructured.Unstructured, 0, resMap.Size())
 	for _, res := range resMap.Resources() {
-		// Not res.Map(): kyaml yields YAML-typed values (plain int), which
-		// break unstructured's JSON-types-only contract — DeepCopy panics on
-		// them during sync. The JSON round-trip converts numbers to
-		// int64/float64 as apimachinery requires.
+		// Decode JSON rather than res.Map(): kyaml can return Go ints that make
+		// Unstructured.DeepCopy panic during sync.
 		data, err := res.MarshalJSON()
 		if err != nil {
 			return nil, fmt.Errorf("encoding %s: %w", res.CurId(), err)

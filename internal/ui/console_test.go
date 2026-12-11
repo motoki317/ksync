@@ -7,37 +7,27 @@ import (
 	"testing"
 )
 
-// fakeItem is a blockItem rendering fixed lines, so the console's erase/redraw
-// mechanics are tested independently of the pipeline that produces real lines.
-// A pointer type, so finishItem's identity check (==) compares pointers rather
-// than struct contents (which hold an uncomparable slice).
+// Use *fakeItem: finishItem compares interface values, and a struct containing a slice is not comparable.
 type fakeItem struct{ ls []string }
 
 func (f *fakeItem) lines(rune) []string { return f.ls }
 
 func item(lines ...string) *fakeItem { return &fakeItem{ls: lines} }
 
-// cols80 is a fixed 80-column width source for tests.
 func cols80() int { return 80 }
 
-// bigRows is a height source large enough that the row clamp never triggers, so
-// these mechanics tests see every line painted.
 func bigRows() int { return 1000 }
 
-// newConsole gives each test its own coordinator (the package singleton would
-// leak the ticker goroutine and shared state across tests).
 func newConsole(w *bytes.Buffer) *console {
 	return &console{w: w, cols: cols80, rows: bigRows}
 }
 
-// Several concurrent groups must each render — the bug this guards: only one
-// animated while the rest sat as static "stuck" lines.
 func TestConsole_AllActiveItemsRendered(t *testing.T) {
 	var buf bytes.Buffer
 	c := newConsole(&buf)
 	c.addItem(&buf, cols80, bigRows, item("build shop"))
 	c.addItem(&buf, cols80, bigRows, item("build depot"))
-	c.stopTicker() // halt animation so the buffer is stable
+	c.stopTicker()
 
 	got := buf.String()
 	if !strings.Contains(got, "build shop") || !strings.Contains(got, "build depot") {
@@ -45,19 +35,15 @@ func TestConsole_AllActiveItemsRendered(t *testing.T) {
 	}
 }
 
-// A status line is printed above the live block: the block is erased, the line
-// written, then the block repainted — so the line never glues onto an item.
 func TestConsole_LinePrintsAboveBlock(t *testing.T) {
 	var buf bytes.Buffer
 	c := newConsole(&buf)
 	c.addItem(&buf, cols80, bigRows, item("build shop"))
-	buf.Reset() // ignore the initial paint; focus on what line() emits
+	buf.Reset()
 	c.line(SectionLog, &buf, "✓ postgres  0 applied\n")
 	c.stopTicker()
 
 	got := buf.String()
-	// The erase precedes the status line, and the block (the item) is repainted
-	// after it — so the status text is on its own row, above the live line.
 	if !strings.HasPrefix(got, eraseLine) {
 		t.Errorf("line() should erase the block first, got:\n%q", got)
 	}
@@ -66,7 +52,6 @@ func TestConsole_LinePrintsAboveBlock(t *testing.T) {
 	}
 }
 
-// Finishing one of several items prints its committed line and keeps the rest.
 func TestConsole_FinishPrintsDoneAndKeepsOthers(t *testing.T) {
 	var buf bytes.Buffer
 	c := newConsole(&buf)
@@ -86,8 +71,6 @@ func TestConsole_FinishPrintsDoneAndKeepsOthers(t *testing.T) {
 	}
 }
 
-// With no active block, line() is a plain write — no escape sequences leak into
-// piped/redirected output.
 func TestConsole_LinePlainWhenNoBlock(t *testing.T) {
 	var buf bytes.Buffer
 	c := newConsole(&buf)
@@ -97,9 +80,6 @@ func TestConsole_LinePlainWhenNoBlock(t *testing.T) {
 	}
 }
 
-// The footer (the live summary block) renders below the items and keeps the
-// block alive on its own — after the last item finishes it stays visible and
-// can span multiple lines.
 func TestConsole_FooterRendersBelowAndPersists(t *testing.T) {
 	var buf bytes.Buffer
 	c := newConsole(&buf)
@@ -107,7 +87,7 @@ func TestConsole_FooterRendersBelowAndPersists(t *testing.T) {
 	c.addItem(&buf, cols80, bigRows, build)
 	c.setFooter(&buf, cols80, bigRows, func() []string { return []string{"Summary", "  Apps  1/2 synced"} })
 	buf.Reset()
-	c.finishItem(build, "✓ build shop  (4s)\n") // last item done; footer remains
+	c.finishItem(build, "✓ build shop  (4s)\n")
 	c.stopTicker()
 
 	got := buf.String()
@@ -119,8 +99,6 @@ func TestConsole_FooterRendersBelowAndPersists(t *testing.T) {
 	}
 }
 
-// A status line erases the footer block, prints above it, and repaints it — so
-// per-app summaries scroll above the pinned live summary.
 func TestConsole_LineAboveFooterOnly(t *testing.T) {
 	var buf bytes.Buffer
 	c := newConsole(&buf)
@@ -138,10 +116,6 @@ func TestConsole_LineAboveFooterOnly(t *testing.T) {
 	}
 }
 
-// drawBlock must clamp every painted line — emoji-prefixed rows included — to
-// within the terminal width, so none wraps and the cursor-up erase stays
-// accurate. Guards the regression where the 🔨 icon (two columns counted as one)
-// pushed lines one past the edge, wrapping them and corrupting the block.
 func TestConsole_DrawBlockClampsToWidth(t *testing.T) {
 	var buf bytes.Buffer
 	const width = 24
@@ -160,14 +134,8 @@ func TestConsole_DrawBlockClampsToWidth(t *testing.T) {
 	}
 }
 
-// When the block would exceed the terminal height, item lines are trimmed with a
-// "… N more" marker while the footer is kept in full — so a screenful of
-// concurrent groups can never grow the block past the screen and break the
-// cursor-up erase math.
 func TestConsole_ClampsToHeight(t *testing.T) {
 	var buf bytes.Buffer
-	// 5 rows of budget (height 6 - 1); the footer takes 3 (its separator blank,
-	// Summary, the Apps row) and the marker 1, so 1 item row fits.
 	c := &console{w: &buf, cols: cols80, rows: func() int { return 6 }}
 	for i := 0; i < 6; i++ {
 		c.items = append(c.items, item("group-"+string(rune('a'+i))))
@@ -178,7 +146,7 @@ func TestConsole_ClampsToHeight(t *testing.T) {
 	c.stopTicker()
 
 	got := buf.String()
-	if strings.Count(got, "\n") != 4 { // 5 lines => 4 newlines between them
+	if strings.Count(got, "\n") != 4 {
 		t.Errorf("block should be clamped to 5 rows, got:\n%q", got)
 	}
 	if !strings.Contains(got, "… 5 more") {
@@ -189,9 +157,6 @@ func TestConsole_ClampsToHeight(t *testing.T) {
 	}
 }
 
-// Concurrent item churn and status lines must not race or panic. Under -race
-// this exercises the shared block state from the ticker, addItem/finishItem,
-// and line() at once.
 func TestConsole_ConcurrentChurnIsRaceFree(t *testing.T) {
 	var buf bytes.Buffer
 	c := newConsole(&buf)

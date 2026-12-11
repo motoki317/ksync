@@ -18,11 +18,6 @@ func deployImage(ns, name, image string) *unstructured.Unstructured {
 	}}
 }
 
-// LiveDevTags carries a build repo's current dev tag forward only when the live
-// cluster runs it at a recognized ksync-<12hex> tag, found wherever the image
-// sits — including a CRD's non-standard path — and only when every occurrence
-// agrees. Anything else (a plain tag, a missing image, a disagreeing pair) is
-// omitted so the caller falls open to showing the real diff.
 func TestLiveDevTags(t *testing.T) {
 	crdImage := func(image string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -116,9 +111,6 @@ func TestLiveDevTags(t *testing.T) {
 	}
 }
 
-// ReferencedRepos reports the image repos the rendered objects actually deploy,
-// so `ksync diff` can drop a build entry whose image no manifest references — an
-// orphaned entry must not appear, or it would produce a phantom source-ref note.
 func TestReferencedRepos(t *testing.T) {
 	res := &Result{Objects: []*unstructured.Unstructured{
 		deployImage("team-a", "api-b", "example.com/team-a/api-b:main"),
@@ -135,10 +127,6 @@ func TestReferencedRepos(t *testing.T) {
 	}
 }
 
-// CarryForwardBuildTags injects each carried live dev tag into the rendered
-// target through the same field-spec-aware path SetImages uses, so the target's
-// image matches live at a CRD-embedded path too — and reports which repos it
-// carried. A repo whose live image is not a ksync dev tag is left untouched.
 func TestCarryForwardBuildTags_ReachesCRDPathAndReportsCarried(t *testing.T) {
 	res, err := New(Options{}).Render("testdata/configimages", false)
 	if err != nil {
@@ -151,7 +139,6 @@ func TestCarryForwardBuildTags_ReachesCRDPathAndReportsCarried(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CarryForwardBuildTags: %v", err)
 	}
-	// Only api-b has a live ksync tag; shop/proxy has no live image, so it is not carried.
 	if want := []string{"example.com/team-a/api-b"}; !reflect.DeepEqual(carried, want) {
 		t.Errorf("carried = %v, want %v", carried, want)
 	}

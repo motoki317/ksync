@@ -7,8 +7,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// eckES builds an ECK Elasticsearch live object with the given desired node
-// counts (one per nodeSet) and status fields. A nil status arg omits .status.
 func eckES(nodeCounts []int64, status map[string]interface{}) *unstructured.Unstructured {
 	nodeSets := make([]interface{}, len(nodeCounts))
 	for i, c := range nodeCounts {
@@ -41,10 +39,8 @@ func TestEckElasticsearchHealth(t *testing.T) {
 		{"applying changes", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "ApplyingChanges", "health": "green"}), health.HealthStatusProgressing},
 		{"migrating data", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "MigratingData", "health": "green"}), health.HealthStatusProgressing},
 		{"invalid", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Invalid", "health": "green"}), health.HealthStatusDegraded},
-		// availableNodes meets desired but colour is absent → upstream falls to Unknown.
 		{"ready no colour", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Ready"}), health.HealthStatusUnknown},
-		// Scaling down can momentarily over-shoot the desired count; upstream treats
-		// only exact equality as a valid state, anything else as Unknown.
+		// After scale-down the operator can report more available nodes than desired.
 		{"more nodes than desired", eckES([]int64{1}, map[string]interface{}{"availableNodes": int64(2), "phase": "Ready", "health": "green"}), health.HealthStatusUnknown},
 	}
 	for _, tc := range cases {
@@ -60,9 +56,6 @@ func TestEckElasticsearchHealth(t *testing.T) {
 	}
 }
 
-// A green ECK ES must be Healthy so a sync wave advances; anything short of green
-// (Progressing/Unknown/Degraded) must NOT be Healthy so the wave holds. This is
-// the property the wave gate depends on.
 func TestEckElasticsearchHealthGatesUntilGreen(t *testing.T) {
 	green := eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Ready", "health": "green"})
 	if eckElasticsearchHealth(green).Status != health.HealthStatusHealthy {
@@ -74,8 +67,6 @@ func TestEckElasticsearchHealthGatesUntilGreen(t *testing.T) {
 	}
 }
 
-// The override returns (nil, nil) for kinds it does not cover, so they fall
-// through to gitops-engine's built-in checks unchanged.
 func TestResourceHealthFallsThroughForUnknownKind(t *testing.T) {
 	cm := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "v1", "kind": "ConfigMap",

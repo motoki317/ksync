@@ -8,44 +8,19 @@ import (
 	"time"
 )
 
-// liveTerm coordinates all of ksync's human-facing terminal output. Apps sync
-// concurrently, so several per-app progress groups (pipelines) may be in flight
-// at once; liveTerm renders them together as a block of live lines pinned to the
-// bottom of the terminal. Any ordinary status line (a committed app summary) is
-// printed *above* that block: liveTerm erases the block, writes the line, then
-// repaints the block below it. One ticker drives the animation for every item.
-// One process-wide instance is enough — all of ksync's human output goes to one
-// terminal (stderr).
-//
-// This is what keeps concurrent work legible: without it, a summary written
-// straight to stderr mid-spinner produced runs like
-// "⠋ ns-system  0.1s✓ alloy  0 applied".
-//
-// (Named liveTerm, not term, because golang.org/x/term already owns that name.)
+// Permanent writes and live repaints share one terminal. Serialize them so a status
+// line cannot land inside a spinner row.
 var liveTerm = &console{}
 
-// eraseLine returns the cursor to column 0 and clears to end of line.
 const eraseLine = "\r\x1b[K"
 
-// cursorUp moves the cursor up one row (column is unchanged).
 const cursorUp = "\x1b[1A"
 
-// liveMargin is how many columns the block holds back from the terminal's full
-// width. East-Asian width is not perfectly predictable in every terminal — an
-// emoji with a variation selector (e.g. ☸️) may render as two columns where the
-// Unicode tables say one — and many terminals defer the wrap when a glyph lands
-// in the final column (auto-margin). Painting strictly narrower than the screen
-// absorbs both so a line can never wrap.
+// Leave room for terminals that draw a glyph wider than expected or wrap at the last column.
 const liveMargin = 2
 
-// Section labels the kind of output a committed write belongs to, so the console
-// can keep distinct sections (a Plan, the streamed pipelines, the run Summary, a
-// log line) set apart by exactly one blank line without any caller hand-rolling
-// the spacing. The console inserts a separating blank whenever consecutive writes
-// carry different kinds — the one place that owns inter-section spacing, so it is
-// consistent and a new kind of output is separated automatically. The zero value
-// (sectionNone) means nothing has been written yet, so the top of output has no
-// leading blank.
+// Section identifies committed output. The console separates different sections with one
+// blank line, so callers must not add their own separators.
 type Section int
 
 const (
@@ -57,56 +32,43 @@ const (
 	SectionPipeline
 )
 
-// blockItem is one unit of the live block: it renders to one or more complete
-// lines for the given spinner frame (not width-limited — the console clamps each
-// line when painting). A pipeline (a per-app progress group) is the only
-// implementation; modeling the block as a list of items keeps the erase/redraw
-// machinery independent of what is being shown.
 type blockItem interface {
 	lines(frame rune) []string
 }
 
 type console struct {
 	mu     sync.Mutex
-	w      io.Writer       // the terminal the live block renders to; set on first use
-	cols   func() int      // terminal width source, bound alongside w
-	rows   func() int      // terminal height source, bound alongside w
-	items  []blockItem     // active progress groups, top-to-bottom in start order
-	footer func() []string // optional pinned block (the live run summary), rendered below the items
-	shown  int             // how many block lines are currently on screen
-	frame  int             // spinner frame index, advanced by the ticker
+	w      io.Writer
+	cols   func() int
+	rows   func() int
+	items  []blockItem
+	footer func() []string
+	shown  int
+	frame  int
 
-	lastKind  Section // section of the last committed write, for inter-section spacing
-	lastBlank bool    // the last committed write ended in a blank line (no separator due)
+	lastKind  Section
+	lastBlank bool
 
 	ticker *time.Ticker
 	stop   chan struct{}
 }
 
-// needSep reports whether a separating blank line is due before a section of the
-// given kind: only when something of a different kind was already written and the
-// previous write did not itself end in a blank line — so separators never double
-// up and the very top of output carries none. Caller holds mu.
+// Caller holds c.mu.
 func (c *console) needSep(kind Section) bool {
 	return c.lastKind != sectionNone && c.lastKind != kind && !c.lastBlank
 }
 
-// endsWithBlankLine reports whether s (a complete write, trailing newline included)
-// leaves the cursor on a blank line — i.e. its last rendered line is empty.
 func endsWithBlankLine(s string) bool {
 	return s == "\n" || strings.HasSuffix(s, "\n\n")
 }
 
-// attach binds the output stream and its size sources the first time the block
-// is used; later items/footers on the same terminal reuse them. Caller holds mu.
+// Caller holds c.mu.
 func (c *console) attach(w io.Writer, cols, rows func() int) {
 	if c.w == nil {
 		c.w, c.cols, c.rows = w, cols, rows
 	}
 }
 
-// budget is the per-line column limit: the terminal width less liveMargin (or a
-// sane default off a terminal). Every painted line is clamped to it.
 func (c *console) budget() int {
 	w := 80
 	if c.cols != nil {
@@ -120,10 +82,7 @@ func (c *console) budget() int {
 	return w - liveMargin
 }
 
-// rowBudget is the most lines the block may occupy: one short of the terminal
-// height, so a committed line printed above it never scrolls the top row out of
-// view mid-erase. Without a height source (tests, non-terminals) there is no cap
-// — a very tall default — preserving the simple "paint everything" behavior.
+// Reserve a row so a committed line cannot scroll the top of the block beyond cursor-up reach.
 func (c *console) rowBudget() int {
 	if c.rows == nil {
 		return 1 << 30
@@ -134,13 +93,9 @@ func (c *console) rowBudget() int {
 	return 1
 }
 
-// blockEmpty reports whether nothing is being rendered (no items, no footer);
-// the ticker runs exactly while the block is non-empty. Caller holds mu.
+// Caller holds c.mu.
 func (c *console) blockEmpty() bool { return len(c.items) == 0 && c.footer == nil }
 
-// addItem registers a live progress group and (re)paints the block. The first
-// item to arrive fixes the output stream and size sources and starts the
-// animation ticker.
 func (c *console) addItem(w io.Writer, cols, rows func() int, it blockItem) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -154,12 +109,7 @@ func (c *console) addItem(w io.Writer, cols, rows func() int, it blockItem) {
 	c.ensureTicker()
 }
 
-// beginBlock separates a freshly starting live block (the first pipeline group or
-// the run-summary footer) from the previous section, treating the whole block as
-// one Pipeline section. Caller holds mu, the block is currently empty, and c.w is
-// bound (attach ran). It emits only the permanent leading blank; drawBlock paints
-// the transient lines just after. Marking the section here means the block's own
-// commits (item done-lines) do not separate from one another.
+// Caller holds c.mu with an empty block and a bound writer.
 func (c *console) beginBlock() {
 	if c.needSep(SectionPipeline) {
 		_, _ = io.WriteString(c.w, "\n")
@@ -167,8 +117,6 @@ func (c *console) beginBlock() {
 	c.lastKind, c.lastBlank = SectionPipeline, true
 }
 
-// finishItem removes a live group, printing its committed summary above whatever
-// items remain. The ticker stops once the last item and the footer are gone.
 func (c *console) finishItem(it blockItem, doneLine string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -192,9 +140,6 @@ func (c *console) finishItem(it blockItem, doneLine string) {
 	}
 }
 
-// refresh repaints the block in place — used when a group's structure changes
-// (a stage added, a stage state transition) between animation ticks so the
-// change shows immediately. A no-op when nothing is on screen.
 func (c *console) refresh() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -205,11 +150,7 @@ func (c *console) refresh() {
 	c.drawBlock()
 }
 
-// setFooter pins render's lines below the items (the live run summary),
-// re-rendered on every tick. It keeps the block (and the ticker) alive on its
-// own, so the summary stays visible — and updating — after the last group
-// finishes. render is called from the ticker goroutine, so it must be safe to
-// call concurrently with the caller's own state updates.
+// The ticker calls render concurrently with updates to the state it reads.
 func (c *console) setFooter(w io.Writer, cols, rows func() int, render func() []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -223,9 +164,6 @@ func (c *console) setFooter(w io.Writer, cols, rows func() int, render func() []
 	c.ensureTicker()
 }
 
-// clearFooter removes the pinned summary; the caller prints the final summary
-// itself (so it also lands in piped/CI output, where no footer ever ran). The
-// ticker stops once the block is empty.
 func (c *console) clearFooter() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -237,20 +175,13 @@ func (c *console) clearFooter() {
 	}
 }
 
-// line writes one complete status line (s includes its trailing newline) of the
-// given section to permanent scrollback, above any live block.
 func (c *console) line(kind Section, w io.Writer, s string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.commit(kind, w, s)
 }
 
-// commit writes s above the live block — erase the block, separate from the prior
-// section if the kind changed, write the line, repaint the block — recording the
-// section so the next write knows whether a blank is due. With no block active it
-// is the same logic over a no-op erase/repaint, so piped/redirected output stays
-// clean (just the optional separating blank between differing sections). Caller
-// holds mu. w is the target only before any block has bound c.w (pure-log runs).
+// Caller holds c.mu. Until the first block binds a writer, w is the destination.
 func (c *console) commit(kind Section, w io.Writer, s string) {
 	target := c.w
 	if target == nil {
@@ -265,22 +196,19 @@ func (c *console) commit(kind Section, w io.Writer, s string) {
 	c.drawBlock()
 }
 
-// eraseBlock clears the on-screen block, leaving the cursor at column 0 of where
-// the block's top line was. Caller holds mu.
+// Caller holds c.mu.
 func (c *console) eraseBlock() {
 	if c.shown == 0 {
 		return
 	}
-	_, _ = io.WriteString(c.w, eraseLine) // clear the (cursor's) last line
+	_, _ = io.WriteString(c.w, eraseLine)
 	for i := 1; i < c.shown; i++ {
 		_, _ = io.WriteString(c.w, cursorUp+eraseLine)
 	}
 	c.shown = 0
 }
 
-// drawBlock paints the active items top-to-bottom followed by the footer,
-// leaving the cursor at the end of the last line (no trailing newline, so the
-// block stays in place). Caller holds mu and has just erased any prior block.
+// Caller holds c.mu and has erased the previous block.
 func (c *console) drawBlock() {
 	frame := spinnerFrames[c.frame%len(spinnerFrames)]
 	var itemLines []string
@@ -289,8 +217,6 @@ func (c *console) drawBlock() {
 	}
 	var footerLines []string
 	if c.footer != nil {
-		// A blank row sets the pinned footer (the run summary) apart from the live
-		// item lines above it; with no items the block-start blank already does.
 		if len(itemLines) > 0 {
 			footerLines = append(footerLines, "")
 		}
@@ -307,17 +233,12 @@ func (c *console) drawBlock() {
 	c.shown = len(lines)
 }
 
-// clampRows bounds the block to maxRows total lines. The footer (the run
-// summary) is always kept; only the item lines are trimmed, with a dim marker
-// standing in for what was dropped — so many concurrent groups can never grow
-// the block past the screen and break the cursor-up erase math.
+// Trim item rows before the footer: once a row scrolls off screen, cursor-up cannot erase it.
 func clampRows(itemLines, footerLines []string, maxRows int) []string {
 	total := len(itemLines) + len(footerLines)
 	if total <= maxRows {
 		return append(itemLines, footerLines...)
 	}
-	// Reserve the footer plus one row for the elision marker; show as many of the
-	// leading item lines as the rest allows (possibly none).
 	keep := maxRows - len(footerLines) - 1
 	if keep < 0 {
 		keep = 0
@@ -339,8 +260,7 @@ func (c *console) ensureTicker() {
 	}
 	c.ticker = time.NewTicker(100 * time.Millisecond)
 	c.stop = make(chan struct{})
-	// Pass the ticker/stop in so the goroutine holds its own references even
-	// after stopTicker nils the fields for the next run.
+	// Each animation needs its own ticker and stop channel. The next run reuses these fields.
 	go c.animate(c.ticker, c.stop)
 }
 
@@ -368,9 +288,5 @@ func (c *console) animate(tk *time.Ticker, stop chan struct{}) {
 	}
 }
 
-// WriteLine writes one complete line to w (newline included) as a section of the
-// given kind, coordinated with any in-flight progress so status lines print
-// cleanly above the live block and consecutive sections stay one blank line apart.
-// The command layer uses it for the plan and run-summary lines it prints while
-// pipelines may be animating.
+// WriteLine commits s above any live block. Supply its section and trailing newline.
 func WriteLine(kind Section, w io.Writer, s string) { liveTerm.line(kind, w, s) }

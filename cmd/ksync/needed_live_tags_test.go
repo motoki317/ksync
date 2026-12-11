@@ -231,7 +231,7 @@ func TestNeededImageNotes(t *testing.T) {
 				want = "note: api-b deploys the manifest ref of " + tt.want + ", because team-a is not selected and runs no single ksync dev tag of it. Select team-a too, or pass --image " + tt.want + "=REF.\n"
 			}
 			if notes.String() != want {
-				t.Errorf("notes = %q, want %q", notes.String(), want)
+				t.Errorf("each referenced fallback must print once per session: got %q, want %q", notes.String(), want)
 			}
 		})
 	}

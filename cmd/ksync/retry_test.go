@@ -10,8 +10,6 @@ import (
 	"github.com/motoki317/ksync/internal/ui"
 )
 
-// retryLine speaks to a first-time user: it names the attempt, when ksync will
-// retry, and the resource error verbatim — and never leaks engine internals.
 func TestRetryLine(t *testing.T) {
 	fail := retryLine(engine.RetryEvent{Attempt: 2, NextDelay: 2 * time.Second, Reason: `Route/team-a/main: no matches for kind "Route"`})
 	for _, want := range []string{"attempt 2", "retrying in 2s", "no matches for kind"} {
@@ -50,27 +48,18 @@ func TestWithRetryCount(t *testing.T) {
 	}
 }
 
-// A clean re-sync must not inherit a stale "(N retries)" suffix from an earlier
-// failed sync of the same app. In watch mode the same progress outlives many
-// syncs, and OnRetry only fires on failure, so the syncFn resets the count to 0
-// before each sync (main.go). This pins that recordRetries(app, 0) *overwrites*
-// (a clean sync shows 0), rather than accumulating or treating 0 as a no-op —
-// the reset would silently regress if the counter were ever made additive.
 func TestRecordRetries_ResetClearsStaleCount(t *testing.T) {
-	prog, _ := offProgress([]config.App{{Name: "shop"}})
-	prog.recordRetries("shop", 3) // an earlier failed sync left a count
-	if got := prog.retriesFor("shop"); got != 3 {
-		t.Fatalf("precondition: retriesFor = %d, want 3", got)
+	prog, buf := offProgress([]config.App{{Name: "shop"}})
+	prog.recordRetries("shop", 3)
+	if got := prog.retries["shop"]; got != 3 {
+		t.Fatalf("previous sync retries = %d, want 3", got)
 	}
-	prog.recordRetries("shop", 0) // the reset the next sync performs before it starts
+	deployRetry(prog.pipeline("shop").Deploy(), ui.NewColors(buf), "shop", prog)
 	if got := prog.retriesFor("shop"); got != 0 {
 		t.Errorf("after reset, retriesFor = %d, want 0 — a clean re-sync would otherwise show a stale (N retries)", got)
 	}
 }
 
-// The retry handler commits one persistent line per *distinct* failure (deduped
-// by reason, so a slow failure does not spam the log), one recovery line, and
-// records the retry total for the committed "(N retries)" suffix.
 func TestDeployRetry_DedupesDistinctFailuresAndRecovers(t *testing.T) {
 	prog, buf := offProgress([]config.App{{Name: "shop"}})
 	deploy := prog.pipeline("shop").Deploy()

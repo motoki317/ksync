@@ -21,8 +21,6 @@ func podObj(ns, name, phase, msg string) *unstructured.Unstructured {
 	}}
 }
 
-// degradedLines reports only resources that are genuinely broken (Degraded), so
-// a post-sync snapshot never flags a rollout that is merely Progressing.
 func TestDegradedLines_FlagsDegradedNotProgressing(t *testing.T) {
 	failed := podObj("api-b", "broken-7", "Failed", "OOMKilled")
 	pending := podObj("api-b", "rolling-9", "Pending", "")

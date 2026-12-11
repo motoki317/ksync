@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// peakConcurrency launches n calls to gate.Run, each fn signalling entry then
-// blocking on a shared release, and reports how many fn bodies were in flight at
-// once. A barrier makes the result deterministic: it counts entries until all n
-// are in (full overlap) or no further entry arrives within a grace period
-// (serialization holds the rest back). groupOf names the group per call.
 func peakConcurrency(n int, gate *GroupGate, parallel bool, groupOf func(int) string) int {
 	entered := make(chan struct{}, n)
 	release := make(chan struct{})

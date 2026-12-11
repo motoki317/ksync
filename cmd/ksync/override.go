@@ -12,13 +12,8 @@ import (
 	"github.com/motoki317/ksync/internal/render"
 )
 
-// overrideEnv is the environment variable holding image overrides: whitespace-
-// separated IMAGE=REF tokens (newlines welcome, so a wrapper script can emit one
-// per line). Each names a build entry's image and the pre-built ref to deploy in
-// place of building it. Flags (--image) take precedence per image.
 const overrideEnv = "KSYNC_IMAGE_OVERRIDES"
 
-// stringSlice is a repeatable string flag (each --image appends one value).
 type stringSlice []string
 
 func (s *stringSlice) String() string { return strings.Join(*s, ",") }
@@ -27,15 +22,10 @@ func (s *stringSlice) Set(v string) error {
 	return nil
 }
 
-// Type is pflag.Value's placeholder shown in help (`--image IMAGE=REF`).
+// pflag displays Type as the help placeholder.
 func (s *stringSlice) Type() string { return "IMAGE=REF" }
 
-// imageOverrides resolves the image overrides for a run from the KSYNC_IMAGE_OVERRIDES
-// env var and the repeatable --image flags (flags win per image), returning a map
-// keyed by the build entry's Image. An override naming an image that no app builds
-// is dropped with a logged note rather than failing the run — so a wrapper can
-// supply its full resolved image set without tracking which images ksync builds
-// (the surplus is simply unused). See ADR 20260616-image-override.
+// Ignore unmatched images so wrappers can supply their full set.
 func imageOverrides(cfg *config.Config, flagVals []string, log logr.Logger) (map[string]render.Image, error) {
 	built := make(map[string]bool)
 	for _, a := range cfg.Apps {
@@ -44,7 +34,6 @@ func imageOverrides(cfg *config.Config, flagVals []string, log logr.Logger) (map
 		}
 	}
 
-	// Env first, then flags on top, so a flag overrides the env for the same image.
 	raw := make(map[string]string)
 	if err := collectOverrides(raw, strings.Fields(os.Getenv(overrideEnv)), overrideEnv); err != nil {
 		return nil, err
@@ -73,8 +62,6 @@ func imageOverrides(cfg *config.Config, flagVals []string, log logr.Logger) (map
 	return out, nil
 }
 
-// collectOverrides parses IMAGE=REF tokens into dst (later tokens win). source
-// names the origin (the env var or the flag) for error messages.
 func collectOverrides(dst map[string]string, tokens []string, source string) error {
 	for _, tok := range tokens {
 		image, ref, ok := strings.Cut(tok, "=")
@@ -86,16 +73,10 @@ func collectOverrides(dst map[string]string, tokens []string, source string) err
 	return nil
 }
 
-// parseOverrideRef turns a supplied ref into the kustomize image replacement for
-// the declared image. ref may be a bare tag (api stays the same image), a full
-// ref (name:tag or name@digest), a leading-colon tag (:tag), or a leading-@
-// digest (@sha256:…). A name part differing from image redirects the registry/
-// repo (NewName); otherwise only the tag/digest changes.
 func parseOverrideRef(image, ref string) (render.Image, error) {
 	img := render.Image{Name: image}
-	var name string // the ref's name part, if any (drives NewName)
+	var name string
 	if at := strings.IndexByte(ref, '@'); at >= 0 {
-		// name@digest (name may be empty for the same-image case "@sha256:…").
 		img.Digest = ref[at+1:]
 		name = ref[:at]
 		if img.Digest == "" {
@@ -105,7 +86,6 @@ func parseOverrideRef(image, ref string) (render.Image, error) {
 		img.NewTag = tag
 		name = rest
 	} else if !strings.ContainsRune(ref, '/') {
-		// No tag, no digest, no registry/repo separator: a bare tag.
 		img.NewTag = ref
 		name = ""
 	} else {
@@ -120,9 +100,7 @@ func parseOverrideRef(image, ref string) (render.Image, error) {
 	return img, nil
 }
 
-// splitTag separates a ref's tag from its name, recognizing a tag only in the
-// last path segment (a colon earlier is a registry port). Returns the tag, the
-// name without it, and whether a tag was found.
+// A colon before the last slash can be a registry port, not a tag.
 func splitTag(ref string) (tag, name string, ok bool) {
 	slash := strings.LastIndexByte(ref, '/')
 	colon := strings.LastIndexByte(ref, ':')

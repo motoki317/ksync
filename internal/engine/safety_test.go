@@ -10,10 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// A Namespace must be applied but never tracked: an authored Namespace that
-// carried the tracking label would become a prune candidate, so a prune or
-// `ksync destroy` could delete it and cascade (k8s GC) into resources of other
-// apps sharing it.
 func TestStampTracking_LeavesNamespaceUnlabeled(t *testing.T) {
 	ns := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
@@ -35,10 +31,6 @@ func TestStampTracking_LeavesNamespaceUnlabeled(t *testing.T) {
 	}
 }
 
-// appManaged is the single predicate that scopes prune/diff/health to an app.
-// Excluding Namespaces here is what neutralizes even a Namespace a prior ksync
-// version had labeled — prune candidacy is decided from the live cache, not from
-// what the current run stamps.
 func TestAppManaged_ExcludesNamespacesAndOtherApps(t *testing.T) {
 	managed := func(kind, apiVersion, app string) bool {
 		return appManaged("shop")(&cache.Resource{
@@ -63,9 +55,6 @@ func TestAppManaged_ExcludesNamespacesAndOtherApps(t *testing.T) {
 	}
 }
 
-// The empty-render guard must fire only when an empty target would prune live
-// resources that exist, and never for destroy (AllowEmpty) or a brand-new app
-// with nothing live yet.
 func TestRefusesEmptyPrune(t *testing.T) {
 	cases := []struct {
 		name      string

@@ -29,13 +29,11 @@ func TestMapping_SharedRootAffectsAllAppsInDeclarationOrder(t *testing.T) {
 }
 
 func TestMapping_SiblingDirSharingPrefixIsNotAffected(t *testing.T) {
-	// "/repo/apps/api-b2" starts with the string "/repo/apps/api-b"; matching
-	// must respect path boundaries, not raw prefixes.
 	m := NewMapping([]AppRoots{
 		{App: "api-b", Roots: []string{"/repo/apps/api-b"}},
 	})
 	if got := m.AffectedBy("/repo/apps/api-b2/values.yaml"); len(got) != 0 {
-		t.Errorf("AffectedBy = %v, want none", got)
+		t.Errorf("matching must respect path-component boundaries: got %v, want none", got)
 	}
 }
 
@@ -43,7 +41,6 @@ func TestMapping_RootPathItselfAffectsTheApp(t *testing.T) {
 	m := NewMapping([]AppRoots{
 		{App: "api-b", Roots: []string{"/repo/apps/api-b", "/repo/values/api-b.yaml"}},
 	})
-	// A file root matches by equality (e.g. a shared values file).
 	if got := m.AffectedBy("/repo/values/api-b.yaml"); len(got) != 1 || got[0] != "api-b" {
 		t.Errorf("AffectedBy = %v, want [api-b]", got)
 	}
@@ -79,8 +76,6 @@ func TestMapping_IgnorePredicateFiltersPaths(t *testing.T) {
 	if got := m.AffectedBy("/src/api-b/README.md"); len(got) != 0 {
 		t.Errorf("AffectedBy = %v, want none (ignored by the entry's predicate)", got)
 	}
-	// The predicate binds to its own entry only: another entry watching an
-	// overlapping root still fires.
 	if got := m.AffectedBy("/src/api-b/manifests/notes.md"); !reflect.DeepEqual(got, []string{"api-b"}) {
 		t.Errorf("AffectedBy = %v, want [api-b]", got)
 	}

@@ -26,7 +26,6 @@ func DependencyRoots(appDir string) ([]string, error) {
 	var roots []string
 	seen := map[string]bool{}
 	addRoot := func(p string) {
-		// The app dir and anything inside it are watched anyway.
 		if p == appDir || isBelow(appDir, p) || seen[p] {
 			return
 		}
@@ -47,7 +46,7 @@ func DependencyRoots(appDir string) ([]string, error) {
 		}
 
 		if len(k.HelmCharts) > 0 {
-			chartHome := "charts" // kustomize's default when helmGlobals is absent
+			chartHome := "charts" // kustomize's default chart home
 			if k.HelmGlobals != nil && k.HelmGlobals.ChartHome != "" {
 				chartHome = k.HelmGlobals.ChartHome
 			}
@@ -74,12 +73,8 @@ func DependencyRoots(appDir string) ([]string, error) {
 			p := resolve(dir, ref)
 			if st, err := os.Stat(p); err == nil && st.IsDir() {
 				addRoot(p)
-				// Inside-root subdirectories are not dependencies themselves
-				// but their kustomizations can reference paths that are.
 				_ = walk(p)
 			} else {
-				// Files, and paths that are missing or transiently broken —
-				// outside ones are still worth watching.
 				addRoot(p)
 			}
 		}
@@ -98,8 +93,7 @@ func readKustomization(dir string) (*types.Kustomization, error) {
 			continue
 		}
 		var k types.Kustomization
-		// Non-strict on purpose: this parser only extracts path references;
-		// validating the kustomization is the renderer's job.
+		// The renderer validates the kustomization. Discovery only needs its paths.
 		if err := yaml.Unmarshal(data, &k); err != nil {
 			return nil, fmt.Errorf("parsing %s: %w", filepath.Join(dir, name), err)
 		}
@@ -108,8 +102,7 @@ func readKustomization(dir string) (*types.Kustomization, error) {
 	return nil, fmt.Errorf("no kustomization file in %s", dir)
 }
 
-// isRemote filters references kustomize would fetch rather than read from
-// disk (URLs and github-style git specs); they cannot be watched.
+// Remote references have no local path to watch.
 func isRemote(ref string) bool {
 	return strings.Contains(ref, "://") ||
 		strings.HasPrefix(ref, "github.com/") ||

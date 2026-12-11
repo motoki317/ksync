@@ -9,10 +9,6 @@ import (
 	"github.com/motoki317/ksync/internal/engine"
 )
 
-// shouldDiagnose dumps on a health-gate timeout regardless of how the run ended,
-// and on a cancellation only when the user actually interrupted — a sibling app's
-// failure cancels this app too, but that aborted-but-progressing app must stay
-// quiet (the failed sibling reports its own error).
 func TestShouldDiagnose(t *testing.T) {
 	timeout := &engine.TimeoutError{App: "api"}
 	wrappedTimeout := fmt.Errorf("app api: %w", timeout)

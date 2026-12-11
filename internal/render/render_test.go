@@ -36,10 +36,6 @@ func TestRender_PlainKustomization(t *testing.T) {
 	}
 }
 
-// Rendered objects feed gitops-engine, which deep-copies them; unstructured's
-// DeepCopy panics on any value outside the JSON type set (a plain int where
-// int64 is required). A Deployment with numeric fields is the minimal
-// reproduction.
 func TestRender_ObjectsCarryJSONTypesOnly(t *testing.T) {
 	res, err := New(Options{}).Render("testdata/typed", false)
 	if err != nil {
@@ -67,8 +63,6 @@ func TestRender_ObjectsCarryJSONTypesOnly(t *testing.T) {
 }
 
 func TestRender_HelmChartsInflatedFromSharedChartHome(t *testing.T) {
-	// The production manifest shape: chartHome points outside the
-	// kustomization root and one chart is inflated as several releases.
 	requireBinary(t, "helm")
 	res, err := New(Options{}).Render("testdata/helm-app", false)
 	if err != nil {
@@ -92,9 +86,6 @@ func TestRender_HelmChartsInflatedFromSharedChartHome(t *testing.T) {
 }
 
 func TestRender_MatchesKustomizeBuildOutput(t *testing.T) {
-	// ksync renders in-process; production ArgoCD shells out to the kustomize
-	// binary. Byte-identical output is the parity contract, so any drift
-	// between the pinned kustomize/api module and the binary must fail here.
 	requireBinary(t, "kustomize")
 	tests := []struct {
 		dir       string
@@ -161,9 +152,6 @@ func TestSetImages_RewritesMatchingImagesEverywhere(t *testing.T) {
 		t.Errorf("unrelated image = %q, must stay untouched", got)
 	}
 
-	// A tag-less reference and a nesting the default field specs do not list
-	// (CronJob pod template) must both be rewritten — kustomize `images:`
-	// parity comes from the same recursive containers/initContainers filter.
 	cron := findObject(t, res.Objects, "CronJob", "api-b-report")
 	if got := containerImage(cron, "containers", "spec", "jobTemplate", "spec", "template", "spec"); got != want {
 		t.Errorf("CronJob container image = %q, want %q", got, want)
@@ -181,8 +169,6 @@ func TestSetImages_RewritesMatchingImagesEverywhere(t *testing.T) {
 	}
 }
 
-// A digest override (the image-override path for a pinned, registry-resolved
-// ref) rewrites the reference to name@digest, not name:tag.
 func TestSetImages_Digest(t *testing.T) {
 	res, err := New(Options{}).Render("testdata/images", false)
 	if err != nil {
@@ -202,11 +188,6 @@ func TestSetImages_Digest(t *testing.T) {
 	}
 }
 
-// SetImages honors image field specs the kustomization adds through
-// `configurations:`, so a built image is rewritten at a path the builtin specs
-// miss — here a Pipeline CRD's spec/templates[].container.image — while a builtin
-// Deployment path is still rewritten and an unrelated image is left alone. This is
-// the parity that lets dev tags reach CRD-embedded images.
 func TestSetImages_ConfigurationsFieldSpec(t *testing.T) {
 	res, err := New(Options{}).Render("testdata/configimages", false)
 	if err != nil {
@@ -254,8 +235,8 @@ func TestForceLocalImagePullPolicy(t *testing.T) {
 		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
 			"initContainers": []any{container("example.com/team-a/api-b:ksync-abc", "Always")},
 			"containers": []any{
-				container("example.com/team-a/api-b:ksync-abc", "Always"), // built + Always -> pinned
-				container("example.com/shop/proxy:v1", "Always"),          // unrelated -> untouched
+				container("example.com/team-a/api-b:ksync-abc", "Always"),
+				container("example.com/shop/proxy:v1", "Always"),
 			},
 		}}},
 	}}
@@ -263,7 +244,7 @@ func TestForceLocalImagePullPolicy(t *testing.T) {
 		"apiVersion": "batch/v1", "kind": "Job",
 		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
 			"containers": []any{
-				container("example.com/team-a/api-b:ksync-abc", "Never"), // explicit Never -> left as is
+				container("example.com/team-a/api-b:ksync-abc", "Never"),
 			},
 		}}},
 	}}
@@ -294,7 +275,7 @@ func TestImageRepo(t *testing.T) {
 	cases := map[string]string{
 		"ghcr.io/org/img:ksync-abc":     "ghcr.io/org/img",
 		"ghcr.io/org/img":               "ghcr.io/org/img",
-		"localhost:5000/img":            "localhost:5000/img", // port colon, no tag
+		"localhost:5000/img":            "localhost:5000/img",
 		"localhost:5000/img:v1":         "localhost:5000/img",
 		"img@sha256:deadbeef":           "img",
 		"ghcr.io/org/img:v1@sha256:abc": "ghcr.io/org/img",
@@ -348,10 +329,6 @@ func TestOptionsHelmCommand_SelectsClientRenderCommand(t *testing.T) {
 	}
 }
 
-// Render(dir, true) must drive helm through ClientRenderCommand, not the default
-// HelmCommand — the selector unit test proves the choice, this proves the choice
-// reaches kustomize's HelmConfig.Command. Each fake helm tags a marker on the
-// template call then delegates to the real helm so the chart still inflates.
 func TestRender_ClientRenderUsesClientRenderCommand(t *testing.T) {
 	requireBinary(t, "helm")
 	realHelm, err := exec.LookPath("helm")

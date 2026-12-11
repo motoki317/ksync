@@ -13,9 +13,6 @@ import (
 	"github.com/motoki317/ksync/internal/ui"
 )
 
-// appDiff is one app's preview. carried lists build repos shown at the app's or
-// a selected needed owner's live dev tag, which a sync can rebuild. atSrcRef
-// lists build repos shown at their source ref because no live dev tag was found.
 type appDiff struct {
 	app      config.App
 	diffs    []engine.ResourceDiff
@@ -23,9 +20,6 @@ type appDiff struct {
 	atSrcRef []string
 }
 
-// runDiff renders each selected app exactly as `sync` would (post-render patches,
-// image overrides, and live build-tag carry-forward) and prints a per-resource
-// unified YAML diff against live cluster state. Read-only: no apply, no build.
 func runDiff(path, kctx *string, prune, offline, clientDiff *bool, maxParallel *int, images stringSlice, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -35,7 +29,7 @@ func runDiff(path, kctx *string, prune, offline, clientDiff *bool, maxParallel *
 	if err != nil {
 		return err
 	}
-	apps = config.SortByNeeds(apps) // deterministic order for the printed sections
+	apps = config.SortByNeeds(apps)
 	kubeContext, err := resolveContext(cfg, *kctx)
 	if err != nil {
 		return err
@@ -99,9 +93,7 @@ func runDiff(path, kctx *string, prune, offline, clientDiff *bool, maxParallel *
 	return nil
 }
 
-// diffApp renders one app and previews its sync: patches and any --image override
-// are applied as on sync; for an un-overridden build image the current live dev
-// tag is carried forward so its per-build churn does not dominate the diff.
+// Diff does not build images. Carry forward live dev tags to avoid per-build noise.
 func diffApp(r *render.Renderer, eng *engine.Engine, lookup func(string) (string, bool), app config.App, needed []config.BuildRef, selected map[string]bool, overrides map[string]render.Image, ownerTags map[string]map[string]string, onRender func(string, map[string]bool), prune, serverSide bool) (appDiff, error) {
 	res, err := r.RenderApp(app, lookup)
 	if err != nil {
@@ -154,15 +146,11 @@ func diffImages(app config.App, needed []config.BuildRef, selected, deployed map
 		classify(b.Image, true, "")
 	}
 	for _, ref := range needed {
-		// Sync never builds an unselected owner's images, so only overrides can change their refs.
 		classify(ref.Image, selected[ref.App], ownerTags[ref.App][ref.Image])
 	}
 	return supplied, buildRepos, carried
 }
 
-// subtract returns the elements of all not present in remove, preserving order —
-// the build repos whose live dev tag carry-forward did not find, so their image
-// shows at its source ref rather than the dev tag a sync would build.
 func subtract(all, remove []string) []string {
 	if len(remove) == 0 {
 		return all
@@ -180,15 +168,6 @@ func subtract(all, remove []string) []string {
 	return out
 }
 
-// formatDiff renders the whole-run diff: a section per app that has changes
-// (each resource's header and colorized unified-YAML hunks, plus a note for any
-// carried-forward build tag), the apps already in sync named once, and a closing
-// count. Pure, so the layout is unit-tested with colors off.
-//
-// An app with a fail-open build image (atSrcRef) is never "in sync" even with no
-// resource hunks: a sync rebuilds it to a fresh ksync tag the diff cannot predict,
-// so its image will change. Its section prints to carry the note, and the global
-// "No changes" line is suppressed when any section was emitted.
 func formatDiff(c ui.Colors, results []appDiff) string {
 	var b strings.Builder
 	var inSync []string
@@ -229,9 +208,6 @@ func formatDiff(c ui.Colors, results []appDiff) string {
 	return b.String()
 }
 
-// resourceDiffBlock renders one resource's diff: a header naming the change
-// (symbol, Kind/name, namespace, verb) and the indented, colorized unified-YAML
-// hunks beneath it.
 func resourceDiffBlock(c ui.Colors, d engine.ResourceDiff) string {
 	var sym, verb func(string) string
 	var mark string
@@ -253,9 +229,6 @@ func resourceDiffBlock(c ui.Colors, d engine.ResourceDiff) string {
 	return header + "\n" + body
 }
 
-// unifiedDiff is the unified diff of two YAML strings, with no `---`/`+++` file
-// header (the resource header above replaces it). An empty side yields an
-// all-added or all-removed block (a creation or prune).
 func unifiedDiff(before, after string) string {
 	s, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
 		A:       splitDiffLines(before),
@@ -263,15 +236,13 @@ func unifiedDiff(before, after string) string {
 		Context: 3,
 	})
 	if err != nil {
-		// GetUnifiedDiffString only fails on a writer error (a bytes.Buffer never
-		// errors); keep the resource visible rather than aborting the run.
+		// Keep the resource header even if difflib reports a writer error.
 		return fmt.Sprintf("    (diff render failed: %v)\n", err)
 	}
 	return s
 }
 
-// splitDiffLines splits a YAML side into lines for difflib, returning nil for an
-// empty side so a creation/prune does not show a phantom blank line.
+// difflib.SplitLines adds a phantom line for an empty side.
 func splitDiffLines(s string) []string {
 	if s == "" {
 		return nil
@@ -279,9 +250,6 @@ func splitDiffLines(s string) []string {
 	return difflib.SplitLines(s)
 }
 
-// colorizeDiff indents each unified-diff line by four spaces and colors it by its
-// marker: green for additions, red for removals, cyan for hunk ranges, dim for
-// context.
 func colorizeDiff(c ui.Colors, diff string) string {
 	if diff == "" {
 		return ""
@@ -304,7 +272,6 @@ func colorizeDiff(c ui.Colors, diff string) string {
 	return b.String()
 }
 
-// diffSummaryLine is the closing count of what a sync would change across the run.
 func diffSummaryLine(c ui.Colors, creates, updates, prunes int) string {
 	parts := []string{
 		fmt.Sprintf("%d to create", creates),

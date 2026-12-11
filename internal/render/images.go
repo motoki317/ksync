@@ -2,24 +2,14 @@ package render
 
 import "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-// podSpecBases are the locations of a v1.PodSpec across the standard kinds: a
-// bare Pod, any workload's template, and a CronJob's nested job template. These
-// are the same locations kustomize's image transformer (and SetImages) touch.
 var podSpecBases = [][]string{
 	{"spec"},
 	{"spec", "template", "spec"},
 	{"spec", "jobTemplate", "spec", "template", "spec"},
 }
 
-// Images returns every container image reference the rendered objects literally
-// contain — from containers/initContainers/ephemeralContainers and OCI `image`
-// volumes at the standard pod-spec locations. Order follows object/field order;
-// duplicates are kept (the caller canonicalizes and dedups).
-//
-// It reports only what the manifests name. Images a controller derives at
-// runtime — an ECK Elasticsearch's data image from spec.version, an operator's
-// default sidecar — are absent from the rendered YAML and so cannot appear here;
-// capturing those needs a live cluster read (see `ksync images --live`).
+// Images lists literal container and OCI volume refs in standard pod specs, in traversal
+// order with duplicates. Images a controller adds at runtime require a live read.
 func (res *Result) Images() []string {
 	var out []string
 	for _, obj := range res.Objects {
@@ -33,7 +23,6 @@ func (res *Result) Images() []string {
 	return out
 }
 
-// containerImages reads the `image` of each container in the list at path.
 func containerImages(obj *unstructured.Unstructured, path []string) []string {
 	list, found, err := unstructured.NestedSlice(obj.Object, path...)
 	if err != nil || !found {
@@ -52,8 +41,7 @@ func containerImages(obj *unstructured.Unstructured, path []string) []string {
 	return out
 }
 
-// volumeImages reads the `image.reference` of each OCI-image volume in the list
-// at path (the kubernetes 1.31+ image volume source).
+// OCI image volumes use image.reference rather than a container’s image field.
 func volumeImages(obj *unstructured.Unstructured, path []string) []string {
 	list, found, err := unstructured.NestedSlice(obj.Object, path...)
 	if err != nil || !found {
@@ -76,7 +64,6 @@ func volumeImages(obj *unstructured.Unstructured, path []string) []string {
 	return out
 }
 
-// path appends field to a copy of base (base is shared across iterations).
 func path(base []string, field string) []string {
 	return append(append([]string{}, base...), field)
 }

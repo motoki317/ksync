@@ -7,22 +7,15 @@ import (
 	"testing"
 )
 
-// cmdListHint is the next-step nudge exitStatus appends to a genuinely-unknown
-// top-level verb. cobra.NoArgs formats extra args on a real command with the same
-// `unknown command %q for %q` shape, so the hint must be anchored to the root path,
-// not the bare prefix — these tests guard that distinction.
 const cmdListHint = "run 'ksync help' for the command list"
 
-// TestExitStatus_UnknownCommandHint checks that the command-list hint fires only for
-// a wrong verb (`ksync frob`), not for extra args on a real command (`ksync version
-// extra`) or a bad flag — cases whose real fix the command list does not point at.
 func TestExitStatus_UnknownCommandHint(t *testing.T) {
 	root := newRootCmd()
 	cases := []struct {
 		name     string
 		args     []string
 		wantHint bool
-		wantSub  string // the mapped message must always contain this
+		wantSub  string
 	}{
 		{"unknown top-level verb", []string{"frob"}, true, `unknown command "frob"`},
 		{"extra args on a leaf command", []string{"version", "extra"}, false, `unknown command "extra"`},
@@ -48,10 +41,6 @@ func TestExitStatus_UnknownCommandHint(t *testing.T) {
 	}
 }
 
-// TestExitStatus_InterruptAndSuccess covers the non-error and cancellation arms: nil
-// → silent success (code 0, no line), and a context.Canceled — even wrapped by an
-// engine error — → the interrupt line with the conventional 130, never a raw
-// "context canceled".
 func TestExitStatus_InterruptAndSuccess(t *testing.T) {
 	root := newRootCmd()
 	if msg, code := exitStatus(nil, root); msg != "" || code != 0 {

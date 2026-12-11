@@ -84,10 +84,10 @@ func TestFillDefaultNamespace(t *testing.T) {
 	}
 
 	objs := []*unstructured.Unstructured{
-		obj("ConfigMap", ""),       // namespaced, empty -> filled
-		obj("ConfigMap", "team-b"), // explicit namespace -> kept
-		obj("Namespace", ""),       // cluster-scoped -> untouched
-		obj("Unknown", ""),         // unknown scope -> untouched (engine decides later)
+		obj("ConfigMap", ""),
+		obj("ConfigMap", "team-b"),
+		obj("Namespace", ""),
+		obj("Unknown", ""),
 	}
 	fillDefaultNamespace(objs, "team-a", isNamespaced)
 
@@ -105,34 +105,20 @@ func TestFillDefaultNamespace(t *testing.T) {
 	}
 }
 
-// Regression for the CRD-race health-gate bug. It verifies the fill+match
-// MECHANISM the convergence loop depends on — not the per-cycle placement of the
-// fill call, which lives in Sync's loop and is covered by the live e2e. A
-// namespaced CR whose CRD is not yet served reads as cluster-scoped, so
-// fillDefaultNamespace skips it and its target key keeps an empty namespace while
-// the live object is under the app namespace — so pending() reports the (present)
-// resource Missing. Once the CRD is served a re-fill sets the namespace, the key
-// matches the live object, and pending() clears. The bug was that the fill ran
-// only once, before the CRD registered; the loop now re-fills each cycle.
 func TestFillDefaultNamespace_RefillMatchesLiveOnceCRDRegisters(t *testing.T) {
 	route := func() *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "gateway.example.com/v1",
 			"kind":       "Route",
-			"metadata":   map[string]any{"name": "main"}, // no namespace: relies on the app default
+			"metadata":   map[string]any{"name": "main"},
 		}}
 	}
 	target := []*unstructured.Unstructured{route()}
 
-	// The live object as the cluster (and the warm cache) holds it: created under
-	// the app namespace by the apply that finally succeeded.
 	liveRoute := route()
 	liveRoute.SetNamespace("team-a")
 	lives := map[kube.ResourceKey]*unstructured.Unstructured{kube.GetResourceKey(liveRoute): liveRoute}
 
-	// Before the CRD is served IsNamespaced cannot classify the kind, so the fill
-	// is a no-op and the target key keys by an empty namespace — the health gate
-	// reports the (actually present) resource as Missing.
 	crdAbsent := func(schema.GroupKind) (bool, error) { return false, errors.New("no matches for kind") }
 	fillDefaultNamespace(target, "team-a", crdAbsent)
 	if got := target[0].GetNamespace(); got != "" {
@@ -142,8 +128,6 @@ func TestFillDefaultNamespace_RefillMatchesLiveOnceCRDRegisters(t *testing.T) {
 		t.Fatalf("pending before re-fill = %+v, want the live object reported Missing (the bug)", p)
 	}
 
-	// The CRD registers; the next converge cycle re-fills, the target key now
-	// carries the real namespace, and the health gate matches the live object.
 	crdServed := func(schema.GroupKind) (bool, error) { return true, nil }
 	fillDefaultNamespace(target, "team-a", crdServed)
 	if got := target[0].GetNamespace(); got != "team-a" {
@@ -158,9 +142,7 @@ func TestUnhealthyLines(t *testing.T) {
 	key := func(group, kind, ns, name string) kube.ResourceKey {
 		return kube.ResourceKey{Group: group, Kind: kind, Namespace: ns, Name: name}
 	}
-	// A Deployment whose observed generation trails the desired one assesses
-	// as Progressing — the deterministic stand-in for "pods not ready yet"
-	// (e.g. stuck in ErrImagePull) that a health-gated sync waits on.
+	// Lagging observedGeneration makes the Deployment reliably Progressing.
 	stuckDeploy := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1",
 		"kind":       "Deployment",

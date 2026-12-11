@@ -11,13 +11,13 @@ func TestDisplayWidth(t *testing.T) {
 		want int
 	}{
 		{"abc", 3},
-		{"🔨", 2},                 // wide emoji
-		{"📦", 2},                 // wide emoji
-		{"🔨 rust", 7},            // 2 + 1 + 4
-		{"あ", 2},                 // CJK wide
-		{"a\x1b[1mb\x1b[0mc", 3}, // ANSI ignored
-		{"é", 1},                // e + combining acute is one column
-		{"a\u200db", 2},          // zero-width joiner counts nothing
+		{"🔨", 2},
+		{"📦", 2},
+		{"🔨 rust", 7},
+		{"あ", 2},
+		{"a\x1b[1mb\x1b[0mc", 3},
+		{"é", 1},       // e plus combining acute
+		{"a\u200db", 2}, // zero-width joiner
 	}
 	for _, c := range cases {
 		if got := displayWidth(c.s); got != c.want {
@@ -26,10 +26,6 @@ func TestDisplayWidth(t *testing.T) {
 	}
 }
 
-// The invariant the live block depends on: an emoji-prefixed line clamped to a
-// narrow budget occupies at most that many display columns — so it cannot wrap
-// and throw off the cursor-up erase. This is the exact regression: the 🔨 icon
-// (two columns, previously counted as one) pushed lines one past the edge.
 func TestClampANSI_KeepsLineWithinBudget(t *testing.T) {
 	line := "🔨 bundle (shop)  loading metadata for a very long image reference"
 	for _, budget := range []int{8, 12, 20, 30, 40} {
@@ -47,8 +43,6 @@ func TestClampANSI_PassesShortLinesThrough(t *testing.T) {
 	}
 }
 
-// Cutting inside colored text must restore the default, or the color bleeds into
-// the rest of the terminal.
 func TestClampANSI_ResetsColorOnCut(t *testing.T) {
 	got := clampANSI("\x1b[1mlong bold heading that overflows the budget\x1b[0m", 8)
 	if !strings.HasSuffix(got, "\x1b[0m") {

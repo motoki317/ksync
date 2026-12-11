@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/argoproj/argo-cd/gitops-engine/pkg/cache"
+	"github.com/argoproj/argo-cd/gitops-engine/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -22,18 +25,12 @@ func configMap(ns, name string) *unstructured.Unstructured {
 	}}
 }
 
-// The health gate holds a sync open until every non-hook target resource is
-// observed Healthy: a still-Progressing workload and one the cache has not yet
-// seen both keep it pending, while a healthy workload and a no-health resource
-// clear it. This is what makes a `needs` edge mean "the dependency is serving",
-// not merely "applied".
 func TestPendingLines_GatesOnTargetHealthAndPresence(t *testing.T) {
-	healthy := podObj("api-b", "ready-1", "Succeeded", "") // Succeeded → Healthy
+	healthy := podObj("api-b", "ready-1", "Succeeded", "")
 	progressing := podObj("api-b", "starting-2", "Pending", "")
-	settings := configMap("api-b", "settings") // no health check
+	settings := configMap("api-b", "settings")
 	missing := podObj("api-b", "not-observed-3", "Succeeded", "")
 
-	// lives omits `missing` entirely — the just-applied, not-yet-watched case.
 	lives := map[kube.ResourceKey]*unstructured.Unstructured{
 		kube.GetResourceKey(healthy):     healthy,
 		kube.GetResourceKey(progressing): progressing,
@@ -54,8 +51,6 @@ func TestPendingLines_GatesOnTargetHealthAndPresence(t *testing.T) {
 	}
 }
 
-// A hook resource is removed by its delete policy once it runs, so it is
-// legitimately absent from the cache; the gate must never wait on it.
 func TestPendingLines_ExcludesHooks(t *testing.T) {
 	hook := hookPod("api-b", "postsync-job", "Succeeded")
 	// The hook is NOT in lives (deleted after running) and the target carries
@@ -66,16 +61,10 @@ func TestPendingLines_ExcludesHooks(t *testing.T) {
 	}
 }
 
-// A failed hook (a PostSync Job that hit its backoff limit) must re-run on the
-// next sync even though its source no longer diffs — otherwise it lingers
-// failed forever and a `needs` edge gated on it is never satisfied. A succeeded
-// hook, an absent (delete-policy-removed) one, and a degraded *non*-hook must
-// NOT trigger a re-run: the first two are the idempotent fast path, the last is
-// handled by the health gate, not the hook machinery.
 func TestHasDegradedHook(t *testing.T) {
-	degradedHook := hookPod("shop", "migrate", "Failed")        // Failed pod → Degraded
-	healthyHook := hookPod("shop", "migrate-ok", "Succeeded")   // Succeeded → Healthy
-	degradedPlain := podObj("api-b", "crashloop", "Failed", "") // Degraded but not a hook
+	degradedHook := hookPod("shop", "migrate", "Failed")
+	healthyHook := hookPod("shop", "migrate-ok", "Succeeded")
+	degradedPlain := podObj("api-b", "crashloop", "Failed", "")
 
 	key := func(o *unstructured.Unstructured) kube.ResourceKey { return kube.GetResourceKey(o) }
 
@@ -119,8 +108,6 @@ func TestHasDegradedHook(t *testing.T) {
 	}
 }
 
-// Convergence: every non-hook target present and Healthy → no pending lines, so
-// the gate returns and the sync completes.
 func TestPendingLines_EmptyWhenAllHealthy(t *testing.T) {
 	a := podObj("api-b", "ready-a", "Succeeded", "")
 	b := configMap("api-b", "config-b")
@@ -130,5 +117,30 @@ func TestPendingLines_EmptyWhenAllHealthy(t *testing.T) {
 	}
 	if got := pendingLines([]*unstructured.Unstructured{a, b}, lives); len(got) != 0 {
 		t.Errorf("pendingLines = %v, want none (all healthy/no-health)", got)
+	}
+}
+
+type unavailableCache struct{ cache.ClusterCache }
+
+func (unavailableCache) GetManagedLiveObjs([]*unstructured.Unstructured, func(*cache.Resource) bool) (map[kube.ResourceKey]*unstructured.Unstructured, error) {
+	return nil, errors.New("unavailable")
+}
+
+func TestPendingHealthCacheErrorHoldsGate(t *testing.T) {
+	e := &Engine{clusterCache: unavailableCache{}}
+	if len(e.pendingHealth(nil, nil)) == 0 {
+		t.Error("a live-state read error must not signal convergence")
+	}
+}
+
+func TestUnhealthyStatusAssessmentErrorHoldsGate(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment", "spec": map[string]any{"replicas": "invalid"},
+	}}
+	if _, err := health.GetResourceHealth(obj, resourceHealth); err == nil {
+		t.Fatal("invalid replica count must cause a health assessment error")
+	}
+	if rs, pending := unhealthyStatus(kube.GetResourceKey(obj), obj); !pending || rs.Status != "Unknown" {
+		t.Errorf("a health assessment error must hold the gate as Unknown: status=%q pending=%t", rs.Status, pending)
 	}
 }

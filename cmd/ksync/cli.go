@@ -10,22 +10,12 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// This file wires the cobra command tree. The help prose lives in help.go; the
-// command bodies (runSync, runWatch, …) live in main.go and the per-command
-// files. Flags are pointer-bound so a body reads *flag exactly as it did under
-// the stdlib flag package — the framework swap changes parsing and help, not the
-// command logic.
-
-// Command groups partition the root help: the runnable commands, and the
-// help-only concept pages ('ksync help <topic>').
 const (
 	groupCommands = "commands"
 	groupTopics   = "topics"
 )
 
-// Shared-flag registrars keep identical help and defaults across commands (the help
-// drifted when these were hand-written per command). SortFlags is left off on
-// each command's flag set, so registration order is display order.
+// With flag sorting off, pflag displays flags in registration order.
 
 func fileFlag(f *pflag.FlagSet) *string {
 	p := new(string)
@@ -273,33 +263,22 @@ func newVersionCmd() *cobra.Command {
 	}
 }
 
-// newRootCmd builds a fresh command tree — fresh flag state per call, so tests
-// can execute a command without leaking flag values into the next.
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "ksync",
 		Short: "a local-development sync loop for Kubernetes",
 		Long:  rootLong,
-		// The command bodies print their own errors and set the exit code in main;
-		// cobra should neither reprint the error nor dump usage on a RunE failure
-		// (a sync timeout is not a usage mistake).
+		// The command and main handle failures. Cobra must not repeat the error or print usage.
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Version:       version,
 	}
-	// A flag parse error is a usage mistake, so point the user at the command's help
-	// (SilenceUsage suppresses the full usage dump). Set on the root, FlagErrorFunc is
-	// inherited by every subcommand and fires regardless of SilenceErrors. It reaches
-	// only genuine flag-parse errors: `-force` parses as `--file=orce` (a config error),
-	// so that muscle-memory case is not covered here — see ADR known quirks.
+	// Subcommands inherit this handler for flag parsing errors, not other usage errors.
 	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		return fmt.Errorf("%w\nrun '%s --help' for usage", err, c.CommandPath())
 	})
-	// `ksync --version` prints just the version, matching the `version` command.
 	root.SetVersionTemplate("{{.Version}}\n")
-	// Give --version the -V shorthand so -v stays free for --verbose on the
-	// subcommands; cobra would otherwise claim -v for --version. Pre-registering
-	// the flag makes cobra's version handling read this one instead of adding its own.
+	// Register -V before Cobra claims -v, which subcommands use for --verbose.
 	root.Flags().BoolP("version", "V", false, "print the ksync version")
 	root.AddGroup(
 		&cobra.Group{ID: groupCommands, Title: "Commands:"},

@@ -11,30 +11,19 @@ import (
 	"github.com/motoki317/ksync/internal/config"
 )
 
-// Scope is the watch surface of one build entry: the roots to observe and
-// which paths beneath them cannot affect the image.
+// Scope defines which paths a watcher observes for one build.
 type Scope struct {
-	// Roots are the paths a watcher must observe for this build.
+	// Roots lists the build inputs the watcher must observe.
 	Roots []string
 
 	context string
-	matcher *patternmatcher.PatternMatcher // nil: nothing is ignored
-	// exempt paths are image-relevant even when the ignore patterns match
-	// them (docker reads the Dockerfile and the ignore file regardless of
-	// the context content).
+	matcher *patternmatcher.PatternMatcher
+	// Docker reads the Dockerfile and ignore file even when ignore patterns match them.
 	exempt map[string]bool
 }
 
-// WatchScope derives the Scope of b. A file `.dockerignore` excludes is not
-// part of the build context, so it cannot change the image — it is neither
-// watched nor allowed to dirty the build. That rule is what prevents
-// self-triggered rebuild loops (command builds writing artifacts into the
-// context) and per-directory watch descriptors on huge trees.
-// `<dockerfile>.dockerignore` takes precedence over `<context>/.dockerignore`
-// (BuildKit semantics). b.WatchIgnore adds the same exclusion for change
-// detection alone, without removing the path from the context — for build
-// outputs the Dockerfile COPYs, which docker must see but which must not
-// re-trigger their own build.
+// WatchScope follows BuildKit: a Dockerfile-specific ignore file overrides .dockerignore.
+// WatchIgnore also suppresses rebuilds without removing inputs from Docker’s context.
 func WatchScope(b config.Build) (*Scope, error) {
 	s := &Scope{context: b.Context, exempt: map[string]bool{}}
 	if len(b.Watch) > 0 {
@@ -47,16 +36,11 @@ func WatchScope(b config.Build) (*Scope, error) {
 		s.exempt[b.Dockerfile] = true
 	}
 
-	// On ignore-file errors the scope is still returned usable, just without
-	// ignore rules — over-watching is the safe direction (extra rebuilds,
-	// never missed ones); the caller logs the error.
+	// On error, return a usable scope without ignores: extra rebuilds are safer than missed changes.
 	patterns, err := dockerignorePatterns(s, b)
 	if err != nil {
 		return s, err
 	}
-	// watchIgnore patterns come last so they win on conflict; they narrow
-	// watching only (the context is unchanged), closing the self-trigger loop
-	// for outputs that cannot be dockerignored without breaking the COPY.
 	patterns = append(patterns, b.WatchIgnore...)
 	if len(patterns) == 0 {
 		return s, nil
@@ -69,9 +53,7 @@ func WatchScope(b config.Build) (*Scope, error) {
 	return s, nil
 }
 
-// dockerignorePatterns reads the .dockerignore that applies to b, registering
-// the ignore file itself as a watched, image-relevant root (docker re-reads it
-// every build). A missing file yields no patterns and no error.
+// Watch the ignore file itself because Docker rereads it on each build.
 func dockerignorePatterns(s *Scope, b config.Build) ([]string, error) {
 	ignoreFile := filepath.Join(b.Context, ".dockerignore")
 	if b.Dockerfile != "" {
@@ -96,7 +78,7 @@ func dockerignorePatterns(s *Scope, b config.Build) ([]string, error) {
 	return patterns, nil
 }
 
-// Ignored reports whether a change at path cannot affect the image.
+// Ignored reports whether to exclude a path from watching, not from the Docker context.
 func (s *Scope) Ignored(path string) bool {
 	if s.matcher == nil {
 		return false
@@ -113,9 +95,7 @@ func (s *Scope) Ignored(path string) bool {
 	return err == nil && matched
 }
 
-// SkipDir reports whether a watcher may prune the whole directory: it is
-// excluded and no negation pattern could re-include anything beneath it —
-// docker's own context-walk heuristic.
+// SkipDir follows Docker’s directory pruning rule: a negation can restore a descendant.
 func (s *Scope) SkipDir(dir string) bool {
 	if s.matcher == nil {
 		return false
@@ -140,8 +120,6 @@ func (s *Scope) SkipDir(dir string) bool {
 	return true
 }
 
-// rel converts path to the slash-separated context-relative form the ignore
-// patterns are written against; ok is false outside the context.
 func (s *Scope) rel(path string) (string, bool) {
 	rel, err := filepath.Rel(s.context, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

@@ -25,8 +25,6 @@ func feed(m *buildPrompt, keys ...keyEvent) {
 	}
 }
 
-// The cursor starts on the Rebuild-all master with all selected, so a single Enter
-// selects every change.
 func TestBuildPrompt_BuildAllIsTheDefault(t *testing.T) {
 	m := newBuildPrompt(Colors{}, items3())
 	feed(m, keyEnter)
@@ -38,11 +36,9 @@ func TestBuildPrompt_BuildAllIsTheDefault(t *testing.T) {
 	}
 }
 
-// Clearing the master (Space on the default row) leaves nothing selected, so the
-// next Enter skips — the two-key skip that replaces the removed Skip menu row.
 func TestBuildPrompt_SkipBuildsNothing(t *testing.T) {
 	m := newBuildPrompt(Colors{}, items3())
-	feed(m, keySpace, keyEnter) // Space on Rebuild all (→ off), then confirm
+	feed(m, keySpace, keyEnter)
 	if !m.done || m.build {
 		t.Fatalf("Skip should finish without building, got done=%v build=%v", m.done, m.build)
 	}
@@ -51,12 +47,8 @@ func TestBuildPrompt_SkipBuildsNothing(t *testing.T) {
 	}
 }
 
-// Toggling an item while the master is on narrows the selection to just that item;
-// further Space toggles are additive, and Enter confirms exactly that subset.
 func TestBuildPrompt_SelectSubset(t *testing.T) {
 	m := newBuildPrompt(Colors{}, items3())
-	// Down to item 0 and pick it (turns the master off, leaving only item 0), then
-	// down to item 2 and add it; leave item 1 off.
 	feed(m, keyDown, keySpace, keyDown, keyDown, keySpace, keyEnter)
 	if !m.done || !m.build {
 		t.Fatalf("a non-empty subset should build, got done=%v build=%v", m.done, m.build)
@@ -69,30 +61,26 @@ func TestBuildPrompt_SelectSubset(t *testing.T) {
 	}
 }
 
-// 'a' toggles the master like Space on its row: from the default (all on) it clears
-// to nothing, and again restores all.
 func TestBuildPrompt_ToggleAll(t *testing.T) {
 	m := newBuildPrompt(Colors{}, items3())
-	feed(m, keyAll) // all on → off
+	feed(m, keyAll)
 	if got := m.selected(); len(got) != 0 {
 		t.Fatalf("'a' on the default (all on) should clear it, got %v", got)
 	}
-	feed(m, keyAll) // off → all
+	feed(m, keyAll)
 	if got := m.selected(); !slices.Equal(got, []int{0, 1, 2}) {
 		t.Errorf("'a' should restore all, got %v", got)
 	}
 }
 
-// Toggling an item on and back off leaves an empty explicit set, so Enter skips.
 func TestBuildPrompt_EmptySelectionIsSkip(t *testing.T) {
 	m := newBuildPrompt(Colors{}, items3())
-	feed(m, keyDown, keySpace, keySpace, keyEnter) // pick item 0, unpick it, confirm
+	feed(m, keyDown, keySpace, keySpace, keyEnter)
 	if !m.done || m.build {
 		t.Errorf("an empty selection must not build, got done=%v build=%v", m.done, m.build)
 	}
 }
 
-// Quit aborts from either step.
 func TestBuildPrompt_Quit(t *testing.T) {
 	m := newBuildPrompt(Colors{}, items3())
 	feed(m, keyQuit)
@@ -101,9 +89,6 @@ func TestBuildPrompt_Quit(t *testing.T) {
 	}
 }
 
-// The single view points the cursor at the Rebuild-all master and lists every
-// item's icon, label, and note below it; turning the master off shows a hollow box
-// for an unpicked row and a filled one for the picked row.
 func TestBuildPrompt_Render(t *testing.T) {
 	m := newBuildPrompt(Colors{}, items3())
 	view := strings.Join(m.render(), "\n")
@@ -115,7 +100,7 @@ func TestBuildPrompt_Render(t *testing.T) {
 			t.Errorf("view missing %q, got:\n%s", want, view)
 		}
 	}
-	feed(m, keyDown, keySpace) // pick item 0: master off, item 0 filled, others hollow
+	feed(m, keyDown, keySpace)
 	picked := strings.Join(m.render(), "\n")
 	for _, want := range []string{"◯", "◉"} {
 		if !strings.Contains(picked, want) {
@@ -124,8 +109,6 @@ func TestBuildPrompt_Render(t *testing.T) {
 	}
 }
 
-// erasePrev clears exactly the n lines just painted: clear the current line,
-// then move up and clear for each line above it.
 func TestErasePrev(t *testing.T) {
 	if got := erasePrev(0); got != "" {
 		t.Errorf("erasePrev(0) = %q, want empty", got)
@@ -138,8 +121,6 @@ func TestErasePrev(t *testing.T) {
 	}
 }
 
-// When stdin is not a terminal, raw mode cannot be entered, so the picker fails
-// safe to Build all rather than silently dropping the pending changes.
 func TestConfirmBuilds_NonTerminalFallsBackToBuildAll(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -158,13 +139,8 @@ func TestConfirmBuilds_NonTerminalFallsBackToBuildAll(t *testing.T) {
 	}
 }
 
-// noData is a read that never yields a key, so pollLoop reaches its idle select
-// each iteration — the path where ctx and abort are honored on a real terminal.
 func noData([]byte) (int, error) { return 0, nil }
 
-// A closed abort channel makes pollLoop return aborted without any keystroke — the
-// crux of the fix: a prompt left open on a tty refreshes when fresh changes land,
-// which on a tty (no read deadline) can only happen between polls, not on a read.
 func TestPollLoop_AbortReturnsWithoutKeystroke(t *testing.T) {
 	abort := make(chan struct{})
 	close(abort)
@@ -177,8 +153,6 @@ func TestPollLoop_AbortReturnsWithoutKeystroke(t *testing.T) {
 	}
 }
 
-// ctx cancellation ends the prompt as a quit (not an abort), again without a key —
-// so SIGTERM during an idle prompt is honored within a poll tick on a tty.
 func TestPollLoop_CtxCancelQuits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -191,14 +165,12 @@ func TestPollLoop_CtxCancelQuits(t *testing.T) {
 	}
 }
 
-// A keystroke read through pollLoop drives the model: Enter on the default confirms
-// build-all, and the loop returns not-aborted.
 func TestPollLoop_HandlesKeystroke(t *testing.T) {
 	sent := false
 	read := func(buf []byte) (int, error) {
 		if !sent {
 			sent = true
-			return copy(buf, []byte{'\r'}), nil // Enter
+			return copy(buf, []byte{'\r'}), nil
 		}
 		return 0, nil
 	}
@@ -211,9 +183,7 @@ func TestPollLoop_HandlesKeystroke(t *testing.T) {
 	}
 }
 
-// pollReader yields queued bytes and reports an empty queue as (0, nil) rather than
-// blocking — the non-blocking read the poll loop needs where no tty supports a read
-// deadline. Tested on a pipe (where SetNonblock works) so it needs no real tty.
+// A pipe exercises nonblocking reads without requiring a terminal.
 func TestPollReader_NonBlocking(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -235,7 +205,7 @@ func TestPollReader_NonBlocking(t *testing.T) {
 	if _, err := w.Write([]byte("hi")); err != nil {
 		t.Fatal(err)
 	}
-	// The byte may not be visible on the very next syscall; poll briefly.
+	// Poll because the next read need not see the byte yet.
 	var got string
 	for i := 0; i < 100 && got == ""; i++ {
 		if n, err := read(buf); err != nil {
@@ -251,8 +221,6 @@ func TestPollReader_NonBlocking(t *testing.T) {
 	}
 }
 
-// flushInput must discard keystrokes queued before the picker opened, so a stray
-// Enter pressed while the loop was idle cannot confirm the default unseen.
 func TestFlushInput_DiscardsBufferedBytes(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -264,15 +232,13 @@ func TestFlushInput_DiscardsBufferedBytes(t *testing.T) {
 	if err := r.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Skipf("read deadlines unsupported on this platform's pipes: %v", err)
 	}
-	_ = r.SetReadDeadline(time.Time{}) // clear the probe deadline
+	_ = r.SetReadDeadline(time.Time{})
 
-	// Two stray Enters and a down-arrow, as if typed while the loop sat idle.
 	if _, err := w.Write([]byte("\r\r\x1b[B")); err != nil {
 		t.Fatal(err)
 	}
 	flushInput(r)
 
-	// Nothing should remain: a read with a short deadline trips the deadline.
 	_ = r.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 	n, err := r.Read(make([]byte, 16))
 	if n != 0 || !os.IsTimeout(err) {

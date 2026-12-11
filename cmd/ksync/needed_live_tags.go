@@ -12,8 +12,7 @@ import (
 	"github.com/motoki317/ksync/internal/ui"
 )
 
-// Resolve once before builds or deploys start, so watch keeps the same tags for
-// its whole session.
+// Fill the session's overrides before builds or deploys start reading them.
 func addNeededLiveTags(cfg *config.Config, apps []config.App, overrides map[string]render.Image, liveObjects func(string, string, []*unstructured.Unstructured) ([]*unstructured.Unstructured, error)) error {
 	selected := make(map[string]bool, len(apps))
 	for _, app := range apps {
@@ -62,8 +61,7 @@ func liveBuildTags(app config.App, liveObjects func(string, string, []*unstructu
 	return render.LiveDevTags(live, repos), nil
 }
 
-// Pass the returned callback the referenced repos after patches and before SetImages,
-// so notes match the manifest refs. Each fallback prints once per watch session.
+// Pass the patched repos before SetImages renames them so notes match manifest refs.
 func neededImageNotes(cfg *config.Config, apps []config.App, overrides map[string]render.Image, notes io.Writer) func(string, map[string]bool) {
 	selected := make(map[string]bool, len(apps))
 	for _, app := range apps {

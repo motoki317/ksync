@@ -8,15 +8,10 @@ import (
 	"time"
 )
 
-// fixedClock makes timestamps deterministic. A bytes.Buffer is not an *os.File
-// so NewColors disables color automatically — these tests assert on plain text.
 func fixedClock() time.Time {
 	return time.Date(2026, 6, 13, 15, 4, 5, 0, time.UTC)
 }
 
-// New must honor its documented os.Stderr default when Writer is unset —
-// otherwise a pure-log run (no pipeline binds a writer) panics on the first
-// record written to a nil io.Writer.
 func TestNew_DefaultsWriterToStderr(t *testing.T) {
 	s, ok := New(Options{}).GetSink().(*sink)
 	if !ok {
@@ -58,7 +53,7 @@ func TestSink_ErrorFormat(t *testing.T) {
 func TestSink_QuietDropsInfoKeepsError(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(Options{Writer: &buf, Clock: fixedClock, Quiet: true})
-	log.Info("syncing", "engine", "internal") // must be dropped
+	log.Info("syncing", "engine", "internal")
 	log.Error(errString("unauthorized"), "list failed")
 
 	got := buf.String()
@@ -70,20 +65,17 @@ func TestSink_QuietDropsInfoKeepsError(t *testing.T) {
 	}
 }
 
-// The quiet engine logger swallows gitops-engine's benign "Partial success"
-// discovery notice (logged at Error level on a cold cluster while an aggregated
-// APIService warms up) but still surfaces a real Error — and a non-quiet logger
-// keeps even the benign notice, since only the engine/klog stream is filtered.
 func TestSink_QuietDropsBenignDiscoveryNotice(t *testing.T) {
 	var buf bytes.Buffer
 	quiet := New(Options{Writer: &buf, Clock: fixedClock, Quiet: true})
 	quiet.Error(errString("metrics.k8s.io/v1beta1: stale GroupVersion discovery"),
 		"Partial success when performing preferred resource discovery")
+	quiet.Error(nil, "Partial success when performing preferred resource discovery: retrying")
 	quiet.Error(errString("connection refused"), "real failure")
 
 	got := buf.String()
 	if strings.Contains(got, "Partial success") {
-		t.Errorf("quiet sink leaked the benign discovery notice: %q", got)
+		t.Errorf("quiet discovery filter must match the prefix even with appended detail: %q", got)
 	}
 	if !strings.Contains(got, "real failure") {
 		t.Errorf("quiet sink dropped a real Error: %q", got)

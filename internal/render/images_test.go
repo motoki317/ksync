@@ -9,7 +9,6 @@ import (
 
 func TestResultImages(t *testing.T) {
 	objs := []*unstructured.Unstructured{
-		// Deployment: main container + init container under spec.template.spec.
 		obj(map[string]any{
 			"kind": "Deployment",
 			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
@@ -20,7 +19,6 @@ func TestResultImages(t *testing.T) {
 				}}},
 			}}},
 		}),
-		// CronJob: image nested under the job template.
 		obj(map[string]any{
 			"kind": "CronJob",
 			"spec": map[string]any{"jobTemplate": map[string]any{"spec": map[string]any{
@@ -29,14 +27,12 @@ func TestResultImages(t *testing.T) {
 				}},
 			}}},
 		}),
-		// Bare Pod: image directly under spec.
 		obj(map[string]any{
 			"kind": "Pod",
 			"spec": map[string]any{
 				"containers": []any{map[string]any{"image": "redis:7"}},
 			},
 		}),
-		// A container with no image field is skipped, not panicked on.
 		obj(map[string]any{
 			"kind": "Pod",
 			"spec": map[string]any{"containers": []any{map[string]any{"name": "x"}}},
@@ -44,8 +40,6 @@ func TestResultImages(t *testing.T) {
 	}
 
 	got := (&Result{Objects: objs}).Images()
-	// Emission order: containers, then initContainers, then volume refs per base,
-	// in object order. The command canonicalizes and sorts, so only the set matters.
 	want := []string{
 		"ghcr.io/team-a/api:v1",
 		"busybox:1.36",
@@ -60,4 +54,13 @@ func TestResultImages(t *testing.T) {
 
 func obj(m map[string]any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: m}
+}
+
+func TestDerivedPathsAreIndependent(t *testing.T) {
+	base := make([]string, 1, 2)
+	a := path(base, "a")
+	path(base, "b")
+	if a[1] != "a" {
+		t.Errorf("derived field paths must not overwrite each other: got %q", a[1])
+	}
 }

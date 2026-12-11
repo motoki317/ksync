@@ -11,8 +11,6 @@ import (
 	"github.com/motoki317/ksync/internal/config"
 )
 
-// TestRunByNeeds_RespectsNeeds asserts a dependent app never starts before the
-// app it needs has finished.
 func TestRunByNeeds_RespectsNeeds(t *testing.T) {
 	apps := []config.App{
 		{Name: "base"},
@@ -46,8 +44,6 @@ func TestRunByNeeds_RespectsNeeds(t *testing.T) {
 	}
 }
 
-// TestRunByNeeds_RunsIndependentConcurrently asserts apps with no needs overlap
-// in time when maxParallel allows it.
 func TestRunByNeeds_RunsIndependentConcurrently(t *testing.T) {
 	apps := []config.App{{Name: "a"}, {Name: "b"}, {Name: "c"}}
 	var inFlight, peak int32
@@ -71,7 +67,6 @@ func TestRunByNeeds_RunsIndependentConcurrently(t *testing.T) {
 	}
 }
 
-// TestRunByNeeds_MaxParallelCaps asserts the semaphore bounds concurrency.
 func TestRunByNeeds_MaxParallelCaps(t *testing.T) {
 	apps := []config.App{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}}
 	var inFlight, peak int32
@@ -121,9 +116,6 @@ func TestRunByNeeds_FirstErrorStopsDependents(t *testing.T) {
 	}
 }
 
-// TestExcludedNeedsNote covers the targeted-sync warning: a note naming the
-// dependencies a selected app declares but that are not in the selected set
-// (runByNeeds skips them rather than waiting), and silence otherwise.
 func TestExcludedNeedsNote(t *testing.T) {
 	apps := []config.App{
 		{Name: "api-b", Needs: []string{"db", "cache"}},

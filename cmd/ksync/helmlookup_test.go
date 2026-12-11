@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// fakeHelm writes a stand-in helm that prints its arguments, so the wrapper's
-// rewriting can be asserted without a real helm or cluster.
 func fakeHelm(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -51,8 +49,7 @@ func TestHelmLookupWrapper_TemplateGetsLiveFlags(t *testing.T) {
 }
 
 func TestHelmLookupWrapper_OtherSubcommandsPassThrough(t *testing.T) {
-	// version/pull must not gain the template-only flags (and must not contact a
-	// cluster), or kustomize's helm-version probe and chart pulls would break.
+	// Kustomize also probes the version and pulls charts. Only template takes live flags.
 	for _, sub := range [][]string{{"version", "--short"}, {"pull", "chart", "--version", "1.0.0"}} {
 		got := runWrapper(t, sub...)
 		if strings.Join(got, " ") != strings.Join(sub, " ") {
@@ -61,9 +58,6 @@ func TestHelmLookupWrapper_OtherSubcommandsPassThrough(t *testing.T) {
 	}
 }
 
-// With the cluster version and api-versions file set, template gets
-// --kube-version and one --api-versions per line — so version-gated chart
-// templates resolve against the real cluster even on helm v3.
 func TestHelmLookupWrapper_TemplateGetsCapabilityFlags(t *testing.T) {
 	dir := t.TempDir()
 	wrapper := filepath.Join(dir, "helm")
@@ -97,10 +91,6 @@ func TestHelmLookupWrapper_TemplateGetsCapabilityFlags(t *testing.T) {
 	}
 }
 
-// When helm or the cluster is unavailable, the wrapper refuses with an
-// actionable message — but only when kustomize actually execs it (a chart). A
-// pure-kustomize render never reaches here, so it succeeds without helm or a
-// cluster.
 func TestHelmLookupWrapper_UnavailableRefusesCharts(t *testing.T) {
 	dir := t.TempDir()
 	wrapper := filepath.Join(dir, "helm")
@@ -120,10 +110,6 @@ func TestHelmLookupWrapper_UnavailableRefusesCharts(t *testing.T) {
 	}
 }
 
-// The no-lookup wrapper (clientRender) drops --dry-run=server/--take-ownership
-// so a chart shipping a CRD with its custom resources renders before the CRD
-// exists, but keeps the capability flags so version-gated templates still
-// resolve against the live cluster.
 func TestHelmNoLookupWrapper_TemplateDropsServerDryRunKeepsCaps(t *testing.T) {
 	dir := t.TempDir()
 	wrapper := filepath.Join(dir, "helm")
@@ -158,9 +144,6 @@ func TestHelmNoLookupWrapper_TemplateDropsServerDryRunKeepsCaps(t *testing.T) {
 	}
 }
 
-// The no-lookup wrapper shares the lookup wrapper's unavailability guard: a
-// clientRender app on an unreachable cluster must refuse rather than render with
-// wrong (static) capabilities.
 func TestHelmNoLookupWrapper_UnavailableRefusesCharts(t *testing.T) {
 	dir := t.TempDir()
 	wrapper := filepath.Join(dir, "helm")
@@ -184,8 +167,7 @@ func TestRenderOptions_OfflineUsesPlainHelm(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	// Offline must leave HelmCommand empty so the renderer uses plain `helm`
-	// (no cluster contact) — the byte-parity contract with `kustomize build`.
+	// Offline rendering uses plain Helm to match kustomize build byte for byte.
 	if opts.HelmCommand != "" {
 		t.Errorf("offline render set HelmCommand=%q; want empty", opts.HelmCommand)
 	}

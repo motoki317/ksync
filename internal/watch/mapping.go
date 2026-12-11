@@ -1,7 +1,3 @@
-// Package watch turns file-system changes into per-app work: it derives which
-// paths outside an app directory must be observed (DependencyRoots) and maps a
-// changed path to the apps whose rendered output may differ (Mapping). The
-// fsnotify-driven watcher itself lands with the watch loop.
 package watch
 
 import (
@@ -9,24 +5,19 @@ import (
 	"strings"
 )
 
-// AppRoots associates an app with the directory (or file) roots whose changes
-// dirty it: the app dir itself plus its DependencyRoots.
+// AppRoots lists an app's own directory and any additional paths that affect it.
 type AppRoots struct {
 	App   string
 	Roots []string
-	// Ignore filters changed paths that cannot affect the app even though
-	// they lie under a root (build entries pass dockerignore semantics here).
-	// nil ignores nothing.
+	// Ignore filters changes for this entry only. Nil ignores nothing.
 	Ignore func(path string) bool
 }
 
-// Mapping resolves changed file paths to the apps that must re-render.
 type Mapping struct {
 	apps []AppRoots
 }
 
-// NewMapping builds a Mapping. Roots are cleaned; callers must pass changed
-// paths in the same form (absolute vs relative) as the roots.
+// NewMapping cleans roots. Pass changed paths in the same form (absolute or relative).
 func NewMapping(apps []AppRoots) *Mapping {
 	cleaned := make([]AppRoots, len(apps))
 	for i, a := range apps {
@@ -39,8 +30,7 @@ func NewMapping(apps []AppRoots) *Mapping {
 	return &Mapping{apps: cleaned}
 }
 
-// AffectedBy returns the apps dirtied by a change at path, in declaration
-// order, each at most once.
+// AffectedBy returns one name per matching entry, in declaration order.
 func (m *Mapping) AffectedBy(path string) []string {
 	path = filepath.Clean(path)
 	var affected []string
@@ -58,8 +48,6 @@ func (m *Mapping) AffectedBy(path string) []string {
 	return affected
 }
 
-// isBelow reports whether path is strictly inside root. Matching must respect
-// path boundaries: /a/b is not a parent of /a/bc.
 func isBelow(root, path string) bool {
 	return strings.HasPrefix(path, root+string(filepath.Separator))
 }
