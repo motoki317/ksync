@@ -11,16 +11,11 @@ import (
 	"github.com/motoki317/ksync/internal/ui"
 )
 
-// offProgress builds a progress whose pipelines are off-terminal (a *bytes.Buffer
-// is not an *os.File, so isLive is false) — the mode the streamed logs and the
-// timing recap serve.
 func offProgress(apps []config.App) (*progress, *bytes.Buffer) {
 	var buf bytes.Buffer
 	return newProgress(&buf, ui.NewColors(&buf), apps), &buf
 }
 
-// Off a terminal, finishing an app captures its completion line for the recap, and
-// takeTimings drains and resets that accumulator so the next batch starts empty.
 func TestProgressFinish_CapturesAndDrainsTimings(t *testing.T) {
 	prog, _ := offProgress([]config.App{{Name: "db"}})
 
@@ -36,8 +31,6 @@ func TestProgressFinish_CapturesAndDrainsTimings(t *testing.T) {
 	}
 }
 
-// takeTimings returns the per-app entries slowest-first, so the recap leads with the
-// app that dominated the run's wall-clock.
 func TestProgressTakeTimings_SortsSlowestFirst(t *testing.T) {
 	prog, _ := offProgress(nil)
 	prog.timings = []timingEntry{
@@ -52,8 +45,6 @@ func TestProgressTakeTimings_SortsSlowestFirst(t *testing.T) {
 	}
 }
 
-// printTimings titles the recap and lists each entry; an empty recap (a terminal
-// run, where Recap is a no-op) prints nothing at all.
 func TestPrintTimings_TitlesAndSkipsEmpty(t *testing.T) {
 	var buf bytes.Buffer
 	c := ui.NewColors(&buf)

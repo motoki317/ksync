@@ -18,19 +18,6 @@ import (
 	"github.com/motoki317/ksync/internal/render"
 )
 
-// runImages prints the canonical container image references the selected apps
-// deploy, one per line, sorted and deduplicated — the set a cache/pre-pull tool
-// scopes to so it never caches more than ksync.yaml actually uses.
-//
-// References are normalized to their fully-qualified form (`redis:7` ->
-// `docker.io/library/redis:7`, an untagged ref -> `:latest`) — the same
-// normalization containerd applies — so the output matches the cluster image
-// store exactly and a consumer can do plain set membership without re-parsing.
-//
-// Images the app or its direct needs build are excluded: dev tags and manifest
-// placeholders cannot be pulled from a registry. With --live, images of pods in
-// the apps' namespaces are added too, which is how operator-derived images (an ECK
-// Elasticsearch data image named only by spec.version) get covered.
 func runImages(path, kctx *string, live, offline *bool, maxParallel *int, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -40,8 +27,6 @@ func runImages(path, kctx *string, live, offline *bool, maxParallel *int, names,
 	if err != nil {
 		return err
 	}
-	// A cluster is needed only to read live pods (--live) or for the default live
-	// helm render; a plain offline render touches none, so don't force a --context.
 	kubeContext, err := renderContext(cfg, *kctx, *offline && !*live)
 	if err != nil {
 		return err
@@ -56,9 +41,7 @@ func runImages(path, kctx *string, live, offline *bool, maxParallel *int, names,
 	defer cleanup()
 	r := render.New(renderOpts)
 	lookup := render.NewVarLookup(cfg.Dir())
-	// Render apps concurrently (the slow part is a helm dry-run per chart
-	// release); merge the per-app results sequentially afterward so the imageSet
-	// needs no locking.
+	// Workers return private results. Only the merge after they finish writes the shared image set.
 	type appResult struct {
 		refs       []string
 		namespaces []string
@@ -113,8 +96,6 @@ func appImageRefs(cfg *config.Config, app config.App, refs []string) []string {
 	return images.sorted()
 }
 
-// builtRepos is the set of canonical repositories ksync builds locally, used to
-// drop them from live pod images.
 func builtRepos(cfg *config.Config) map[string]bool {
 	built := make(map[string]bool)
 	for _, a := range cfg.Apps {
@@ -141,11 +122,6 @@ func appBuiltRepos(app config.App, needed []config.BuildRef) map[string]bool {
 	return built
 }
 
-// collectNamespaces records the namespaces a rendered app deploys into: each
-// object's own namespace, falling back to the app's default for namespaced
-// objects that leave it unset (the namespace they are applied into). Cluster-
-// scoped objects contribute nothing. These bound the --live pod query so it
-// reads only namespaces ksync manages, never k3s system pods.
 func collectNamespaces(into map[string]struct{}, objs []*unstructured.Unstructured, fallback string) {
 	for _, obj := range objs {
 		if ns := obj.GetNamespace(); ns != "" {
@@ -157,10 +133,7 @@ func collectNamespaces(into map[string]struct{}, objs []*unstructured.Unstructur
 	}
 }
 
-// addLiveImages adds the container images of the pods in the given
-// namespaces. This catches images no manifest names because a controller
-// creates the pod (an ECK operator materializing an Elasticsearch's data image
-// from spec.version) — exactly the ones a render-only list misses.
+// Controllers can create pods with images absent from the rendered manifests.
 func addLiveImages(ctx context.Context, kubeContext string, namespaces map[string]struct{}, cfg *config.Config, images *imageSet) error {
 	restCfg, err := engine.RESTConfig(kubeContext)
 	if err != nil {
@@ -180,11 +153,9 @@ func addLiveImages(ctx context.Context, kubeContext string, namespaces map[strin
 	return nil
 }
 
-// addPodImages adds every pullable container image declared on pods (the spec refs are
-// stable and canonicalizable, unlike the status refs which a runtime may pin to
-// a digest).
+// Read spec refs because the runtime can replace tags with digests in status.
 func addPodImages(images *imageSet, cfg *config.Config, pods []corev1.Pod) {
-	// Pod queries cover namespaces rather than apps, so their build filter stays global.
+	// Namespace-wide pod queries need the build filter from all apps.
 	live := newImageSet(builtRepos(cfg))
 	for _, pod := range pods {
 		for _, c := range pod.Spec.InitContainers {
@@ -202,8 +173,6 @@ func addPodImages(images *imageSet, cfg *config.Config, pods []corev1.Pod) {
 	}
 }
 
-// imageSet accumulates canonical image references, dropping unparseable refs and
-// repositories in its build filter.
 type imageSet struct {
 	built map[string]bool
 	refs  map[string]struct{}
@@ -230,11 +199,7 @@ func (s *imageSet) sorted() []string {
 	return out
 }
 
-// normalizeRef parses an image reference and returns its canonical repository
-// (registry/name, no tag) and canonical full reference (with an explicit
-// :latest when neither tag nor digest is given) — the exact normalization
-// containerd uses, so the output matches `ctr images ls`. ok is false for a ref
-// that does not parse.
+// Match containerd's stored names so callers can compare refs directly.
 func normalizeRef(ref string) (repo, full string, ok bool) {
 	named, err := reference.ParseNormalizedNamed(strings.TrimSpace(ref))
 	if err != nil {

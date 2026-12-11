@@ -1,16 +1,12 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
-
-// This file holds ksync's help prose: the root description, each command's Long
-// text and Example block, and the concept-topic pages reachable via
-// `ksync help <topic>`. The help IS the user guide, so keeping the copy here (not
-// scattered across the command constructors in cli.go) makes the whole manual
-// reviewable in one place.
 
 const rootLong = `ksync is a local-development sync loop for Kubernetes.
 
@@ -23,17 +19,13 @@ removed from the manifests). ksync can also build images from source and redeplo
 The commands act on the selected apps. These are the apps that you name. With no
 names, they are the apps without profiles, plus the apps in an active profile.
 
-First run:
+Before your first live command, check the context allowlist ('ksync help config')
+and the ownership and prune rules ('ksync help strategy').
 
-  1. Write a ksync.yaml.    'ksync help config' lists every field.
+  1. Write a ksync.yaml.    See 'ksync help config' and 'ksync help builds' for fields.
   2. ksync diff             Preview what a sync changes.
   3. ksync sync             Sync once.
   4. ksync watch            Sync again on every change.`
-
-// Per-command Long text and Examples. Each is a self-contained page: what the
-// command does, its sharp edges, and worked invocations — the detail the flag
-// list alone cannot carry. Concept material common to several commands lives in
-// the help topics below, linked by name.
 
 const watchLong = `Sync the selected apps once, then sync each app again when its files change. If the
 source of a built image changes, watch rebuilds the image first.
@@ -86,9 +78,8 @@ render applies patches but does not build, so a built image shows the ref from t
 manifests, not a dev tag.
 
 For helmCharts, render uses the cluster by default, so helm lookup and capabilities
-work as they do in a sync. With --offline-render it needs no cluster, and its output
-matches 'kustomize build --enable-helm --load-restrictor LoadRestrictionsNone' byte
-for byte.`
+work as they do in a sync. With --offline-render it needs no cluster. Helm lookup returns
+nothing; ksync still applies the app's patches.`
 
 const renderExample = `  ksync render web > web.yaml
   ksync render --offline-render web    # no cluster needed`
@@ -117,212 +108,11 @@ const destroyExample = `  ksync destroy web          # print what it targets, de
   ksync destroy web --yes    # delete the resources of web
   ksync destroy -p '*' --yes # delete the resources of every app`
 
-// Concept topics. Each is a help-only command: 'ksync <topic>' prints its Long and
-// 'ksync help <topic>' shows the same text. They do no cluster work but carry a Run
-// (see helpTopic). They hold the ksync.yaml schema and the behavior no per-flag
-// description can express.
+//go:embed topics/config.md
+var configTopic string
 
-const configTopic = `ksync reads ksync.yaml from the current directory, or the file that -f names. App paths
-and build contexts are relative to the directory of that file. Unknown fields are
-errors.
-
-## Example
-
-  allowedContexts:
-    - docker-desktop
-
-  apps:
-    - path: apps/web            # app name "web", from the directory
-
-    - name: api
-      path: apps/api
-      namespace: shop
-      needs: [db]
-      build:
-        - image: ghcr.io/app/api
-          context: src/api
-
-    - name: db
-      path: apps/postgres
-      namespace: shop
-
-## Top-level fields
-  allowedContexts   kubectl contexts ksync can use. Required. See Contexts below.
-  apps              the apps. Required.
-  imageLoad         loads built images into the cluster ('ksync help builds').
-  buildGroups       builds several images with one command ('ksync help builds').
-
-## App fields
-  path              a directory with a kustomization file. Required.
-  name              the app name. Default: the directory name.
-  namespace         the namespace for resources that set none.
-  needs             apps that must be healthy before this app syncs. This app also
-                    deploys the dev tags of their builds ('ksync help builds').
-  profiles          optional groups, for example [debug]. See Profiles below.
-  build             images built from local source ('ksync help builds').
-  patches           edits to rendered objects. See Patches below.
-  clientRender      render helm charts client-side ('ksync help strategy').
-
-## Requirements
-  A local cluster and its kubectl context. helm 3.17 or later on PATH, only if a
-  kustomization uses helmCharts (kustomize is built in). docker, only if an app has
-  build entries.
-
-─── Advanced ──────────────────────────────────────────────
-
-## Contexts (the safety gate)
-  ksync never reads the current-context of your kubeconfig. If allowedContexts has one
-  entry that is not a glob, ksync uses it. Otherwise pass --context, which must match
-  an entry. Entries are shell globs: 'k3s-*' matches a family of clusters, and '*'
-  matches every context, which removes the gate.
-
-## Profiles
-  Activate profiles with -p, or set a comma-separated default in KSYNC_PROFILES. Any
-  -p replaces that default, so -p '' activates no profile.
-
-  App names select exactly those apps and ignore profiles. ksync does not sync the apps
-  that the named apps need, and assumes that those apps are already deployed. sync
-  prints a note about it.
-
-  With no app names, the apps that a selected app needs must be selected too.
-  Otherwise the command fails before it touches the cluster.
-
-  Leaving an app out of the selection never deletes its resources. To delete them, use
-  'ksync destroy'.
-
-## Patches
-  patches sets a rendered field that the kustomization cannot, such as a hostPath that
-  depends on the machine.
-
-    patches:
-      - target: { kind: Deployment, name: cache }
-        patch: |
-          - op: replace
-            path: /spec/template/spec/volumes/0/hostPath/path
-            value: ${HOME}/.cache/web
-
-  target takes kind and name, and optional group, version, and namespace. It must
-  match exactly one rendered object. Its namespace matches the namespace in the
-  rendered manifest, not the namespace field of the app. patch is a block string that
-  holds a list of RFC 6902 operations.
-
-  ksync expands ${VAR} only in the value of an operation, never in its path. Values
-  come from the environment. ${VAR:-default} uses the default when VAR is unset or
-  empty. An unset ${VAR} with no default is an error. $$ is a literal $.
-  ${KSYNC_WORKDIR} is the directory of ksync.yaml.`
-
-const buildsTopic = `A build entry builds an image from local source. When the source changes, ksync
-rebuilds the image, gives it a dev tag, and syncs the app with that tag.
-
-  build:
-    - image: ghcr.io/app/api
-      context: src/api
-
-## Fields
-  image         the image name as the rendered manifests use it (after any kustomize
-                images: rewrite), without a tag. Required.
-  context       the build context directory. Required.
-  name          the label in progress output. Default: the last part of image.
-  dockerfile    the Dockerfile, relative to context. Default: Dockerfile.
-  watch         paths, relative to context, that trigger a rebuild. Default: context.
-  watchIgnore   paths that stay in the build but trigger no rebuild (.dockerignore
-                syntax), such as a binary that a host compile writes into context.
-  command       a shell command instead of docker build. See below.
-  group         the buildGroups entry that builds this image. See below.
-
-## Good to know
-  - The dev tag is ksync-<hash of the image content>. A rebuild with the same content
-    keeps the tag, so the pods do not restart.
-  - Files that .dockerignore excludes never trigger a rebuild.
-  - ksync changes imagePullPolicy: Always to IfNotPresent on built images, because no
-    registry has the dev tag.
-  - Only one app can build an image.
-
-## Load built images into the cluster (imageLoad)
-  ksync builds into your local docker image store. Docker Desktop runs pods from that
-  store. Other clusters keep their own image store, for example kind, k3d, k3s,
-  minikube, and remote clusters. For them, set a top-level imageLoad command. A pod in
-  ErrImagePull on a ksync-<hash> tag is the sign that the cluster needs one.
-
-    imageLoad:
-      command: k3d image import --cluster dev $KSYNC_IMAGES
-      # kind:     kind load docker-image --name dev $KSYNC_IMAGES
-      # k3s:      docker save $KSYNC_IMAGES | k3s ctr -n k8s.io images import -
-      # registry: for i in $KSYNC_IMAGES; do docker push "$i"; done
-
-  The command runs after a build, for the images that this ksync process has not
-  loaded yet. So each 'ksync sync' run loads its images again. $KSYNC_IMAGES holds the
-  refs, one per line, and one call can carry several images.
-
-  ksync runs every command in ksync.yaml with sh -c. $KSYNC_CONTEXT holds the kubectl
-  context.
-
-## Use an image that another app builds
-  To run an image that another app builds, list that app in needs. Here testdata runs
-  ghcr.io/app/api, which api builds, in a Job that loads test data. needs also makes
-  testdata sync after api is healthy:
-
-    - name: testdata
-      path: apps/testdata
-      needs: [api]
-
-  For each image that api builds, testdata deploys:
-    1. an override for the image (--image or KSYNC_IMAGE_OVERRIDES), if one exists.
-    2. otherwise, if api is selected, the dev tag that api builds.
-    3. otherwise, the dev tag that the resources of api in the cluster use, if they
-       all use the same one. api is not selected when you name apps without it.
-    4. otherwise, the ref in the manifests of testdata.
-  Only direct needs count: an app that needs testdata gets no dev tag from api.
-
-  When an image of api gets a new dev tag, watch syncs testdata again after api is
-  healthy, if the manifests of testdata use that image. If api is not selected,
-  watch reads the dev tag of api once, at start.
-
-─── Advanced ──────────────────────────────────────────────
-
-## Custom build command (command)
-  command replaces docker build for one image. It runs in the context directory and
-  must tag the image as $KSYNC_IMAGE, a temporary ref of the form <image>:ksync-build.
-  ksync then retags the image with its dev tag.
-
-## Build several images with one command (buildGroups)
-  A buildGroups entry builds several images with one command, such as a
-  'docker buildx bake'. A build entry joins it with group: <name>. All members must use
-  the same context, where the command runs.
-
-    buildGroups:
-      - name: services
-        command: |
-          sets= targets=
-          for ref in $KSYNC_IMAGES; do
-            t=${ref##*/}; t=${t%:ksync-build}
-            sets="$sets --set $t.tags=$ref"; targets="$targets $t"
-          done
-          docker buildx bake --load $sets $targets
-    # in an app:
-    build:
-      - { image: ghcr.io/app/api, context: ., group: services }
-      - { image: ghcr.io/app/web, context: ., group: services }
-
-  $KSYNC_IMAGES lists the temporary ref of each member that needs a rebuild, one per
-  line. The command must tag each image with its ref, and then ksync retags it with its
-  dev tag. The example assumes that each bake target has the name of the last part of
-  its image.
-
-  By default, runs of one group never overlap, even across apps. If the command is
-  safe to run in parallel, set parallel: true on the group.
-
-## Deploy a pre-built image (image override)
-  --image IMAGE=REF on sync, diff, or watch deploys an existing image instead of
-  building it. ksync does not run imageLoad for it, so REF must already be in the image
-  store of the cluster, or the cluster must be able to pull it. KSYNC_IMAGE_OVERRIDES
-  takes the same pairs, separated by spaces or newlines. A flag wins over the variable.
-  REF is a tag, name:tag, name@digest, or @digest. ksync ignores an override for an
-  image that no app builds.
-
-  sync and diff use the override for the whole run. watch uses it until the first edit
-  to the source of the image, then builds the image as usual. If the app that builds
-  the image is not selected, watch uses the override for the whole session.`
+//go:embed topics/builds.md
+var buildsTopic string
 
 const strategyTopic = `## Sync phases
   Phase    Default                                   Opt-out
@@ -407,9 +197,10 @@ const troubleshootingTopic = `## sync of "<app>" timed out
   --timeout.
 
 ## Pods of a built image show ErrImagePull
-  If the pod asks for a ksync-<hash> tag, set imageLoad ('ksync help builds'). If it
-  asks for another tag, the app that runs the pod has no build entry for that image
-  name.
+  Check the exact image ref in the pod. For a dev tag, check that imageLoad put it in
+  the cluster's image store if the cluster does not share Docker's store. For another
+  tag, check --image, KSYNC_IMAGE_OVERRIDES, and builds in this app and its direct
+  needs. Can the cluster pull that ref or find it locally? See 'ksync help builds'.
 
 ## Pods restart on every rebuild, with no source change
   The same content keeps the same dev tag. A restart means that the build puts something
@@ -427,35 +218,27 @@ const troubleshootingTopic = `## sync of "<app>" timed out
   At start, ksync lists the cluster once to fill its cache. Later syncs in one watch
   reuse it. Each 'ksync sync' fills it again.`
 
-// helpTopic is one concept page. Running 'ksync <name>' prints its guide, and
-// 'ksync help <name>' shows the same text through cobra's help. It carries a Run
-// (not merely a Long) so cobra lists it under the topics group rather than its
-// catch-all "Additional help topics" section.
+// Cobra needs a runnable command to list a guide in the topics group.
 func helpTopic(name, short, long string) *cobra.Command {
+	long = strings.TrimSpace(long)
 	cmd := &cobra.Command{
 		Use:     name,
 		Short:   short,
 		Long:    long,
 		GroupID: groupTopics,
-		// A topic takes no args; reject stray words so a typo like 'ksync config
-		// apps' is an error, not silently ignored.
-		Args: cobra.NoArgs,
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, err := fmt.Fprintln(cmd.OutOrStdout(), long)
 			return err
 		},
 	}
-	// A concept guide is prose, not an invocable command: print just the guide, with
-	// none of cobra's "Usage:/Flags:" trailer (there are no real flags — it is only
-	// noise on a guide). This makes all three paths render the identical clean page:
-	// 'ksync <topic>' (RunE), 'ksync help <topic>', and 'ksync <topic> -h'.
+	// Topic help omits the command trailer so all three ways to open a guide agree.
 	cmd.SetHelpFunc(func(c *cobra.Command, _ []string) {
 		_, _ = fmt.Fprintln(c.OutOrStdout(), c.Long)
 	})
 	return cmd
 }
 
-// helpTopics returns the concept pages, in the order the root help lists them.
 func helpTopics() []*cobra.Command {
 	return []*cobra.Command{
 		helpTopic("config", "write ksync.yaml: apps, contexts, profiles, patches", configTopic),

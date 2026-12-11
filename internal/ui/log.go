@@ -11,25 +11,18 @@ import (
 	"github.com/go-logr/logr"
 )
 
-// Options configure a sink.
 type Options struct {
-	// Writer receives the formatted lines; defaults to os.Stderr via New.
+	// Writer defaults to os.Stderr.
 	Writer io.Writer
-	// Verbosity is the highest V(level) that is shown. 0 keeps the loop's
-	// status messages; 1+ surfaces the per-change tracing.
+	// Verbosity is the highest Info level shown. Level 0 shows status, higher levels include tracing.
 	Verbosity int
-	// Quiet drops all Info/V output and keeps only Error. This is how the
-	// engine and the routed client-go (klog) stream are silenced down to
-	// genuine failures while ksync's own status messages still print.
+	// Quiet suppresses Info at every level and keeps errors other than benign discovery notices.
 	Quiet bool
-	// Clock is the time source for line timestamps; defaults to time.Now.
-	// Injectable so tests get deterministic output.
+	// Clock supplies timestamps and defaults to time.Now.
 	Clock func() time.Time
 }
 
-// New returns a logr.Logger that renders clean, colored, single-line records.
-// It satisfies the same logr.Logger contract the engine and loop already take,
-// so it drops into the existing plumbing without rewiring.
+// New returns a logger that writes one timestamped line per record.
 func New(opts Options) logr.Logger {
 	w := opts.Writer
 	if w == nil {
@@ -48,13 +41,6 @@ func New(opts Options) logr.Logger {
 	})
 }
 
-// sink is the logr.LogSink behind New. It formats records as
-//
-//	HH:MM:SS <symbol> <message>   key=value key=value
-//
-// with the timestamp and key/value tail dimmed so the eye lands on the
-// message. WithName/WithValues are honored so engine sub-loggers keep their
-// context.
 type sink struct {
 	w         io.Writer
 	colors    Colors
@@ -67,9 +53,7 @@ type sink struct {
 
 func (s *sink) Init(logr.RuntimeInfo) {}
 
-// Enabled gates Info/V output. Returning false in quiet mode means the engine
-// never even formats its chatter (and klog skips its own V-checks), while
-// Error bypasses Enabled entirely in logr — so failures still surface.
+// logr checks Enabled for Info, but Error bypasses it.
 func (s *sink) Enabled(level int) bool {
 	if s.quiet {
 		return false
@@ -82,13 +66,7 @@ func (s *sink) Info(_ int, msg string, kv ...any) {
 }
 
 func (s *sink) Error(err error, msg string, kv ...any) {
-	// In quiet mode (the engine/klog stream) drop known-benign notices that
-	// gitops-engine logs at Error level but recovers from. The motivating case:
-	// on a cold cluster an aggregated APIService (metrics-server) is registered
-	// but not yet serving, so discovery returns a partial result; gitops-engine's
-	// kube ctl logs "Partial success when performing preferred resource discovery"
-	// and continues with the groups it did get (it errors only on *zero*). Surfaced
-	// to the user it reads as a scary ✗ at startup for a transient non-problem.
+	// gitops-engine logs partial discovery as an error but continues with the groups it found.
 	if s.quiet && isBenignEngineNotice(msg) {
 		return
 	}
@@ -98,9 +76,6 @@ func (s *sink) Error(err error, msg string, kv ...any) {
 	s.write(s.colors.Red("✗"), msg, kv, true)
 }
 
-// benignEngineNotices are message prefixes gitops-engine/client-go log at Error
-// level but recover from — noise the quiet engine logger should swallow. Matched
-// by prefix so an appended detail does not defeat it.
 var benignEngineNotices = []string{
 	"Partial success when performing preferred resource discovery",
 }
@@ -131,16 +106,10 @@ func (s *sink) write(symbol, msg string, kv []any, isError bool) {
 	}
 	b.WriteByte('\n')
 
-	// Through liveTerm so a status line erases any in-flight build spinner before
-	// printing, and so all sinks (and the command-layer summaries) serialize on
-	// one lock — keeping every record line-atomic without a per-sink mutex.
+	// All sinks and command output share the console lock so records cannot interleave with repaints.
 	liveTerm.line(SectionLog, s.w, b.String())
 }
 
-// formatPairs renders the merged WithName/WithValues context and the call's
-// own key/value pairs as a stable, space-separated "key=value" tail. Keys are
-// sorted so the same record always reads the same way; values with spaces are
-// quoted so the boundaries stay obvious.
 func (s *sink) formatPairs(kv []any) string {
 	pairs := map[string]string{}
 	var order []string

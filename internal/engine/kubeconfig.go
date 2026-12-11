@@ -7,12 +7,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// RESTConfig builds a client config for exactly the named kubectl context.
-// There is deliberately no empty-means-current-context convenience here: the
-// caller resolves the context (the sole allowedContexts entry, or --context) and
-// validates it against ksync.yaml's allowedContexts before reaching this point,
-// so an empty name is a programming error, not a fall-through to whatever happens
-// to be current.
+// RESTConfig requires a context the caller validated against allowedContexts.
+// An empty name must never select current-context.
 func RESTConfig(kubeContext string) (*rest.Config, error) {
 	if kubeContext == "" {
 		return nil, errors.New("kube context must be explicitly named (ksync never uses the current-context)")
@@ -24,11 +20,7 @@ func RESTConfig(kubeContext string) (*rest.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	// client-go's default rate limit (QPS 5, burst 10) throttles ksync hard:
-	// measured against a local cluster, cache warm-up spent >10s waiting on
-	// discovery requests and the engine's concurrent applies were serialized
-	// to ~55ms each. A long-running local-dev tool talking to its own local
-	// cluster can be generous; these match ArgoCD's kube-client defaults.
+	// Match ArgoCD's client limits to avoid throttling discovery and concurrent applies.
 	cfg.QPS = 50
 	cfg.Burst = 100
 	return cfg, nil

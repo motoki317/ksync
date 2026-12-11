@@ -16,9 +16,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// allowlist holds generic, non-identifying names that legitimately appear in tracked docs and
-// fixtures (the documented dev context, well-known namespaces, the AWS profile placeholder).
-// Compared lowercased. Everything else derived from the local kubeconfig is treated as private.
+// Generic kubeconfig names can appear legitimately in docs and fixtures.
 var allowlist = map[string]bool{
 	"docker-desktop":   true,
 	"minikube":         true,
@@ -36,20 +34,14 @@ var allowlist = map[string]bool{
 	"in-cluster":       true,
 }
 
-// minKubeconfigTokenLen drops kubeconfig-derived names too short to scan for without false
-// positives ("prod", "dev"). Explicit `.leakcheck`/env tokens bypass this — the operator chose
-// them deliberately.
+// Short kubeconfig names match unrelated text. Explicit denylist entries have no minimum length.
 const minKubeconfigTokenLen = 5
 
 var (
-	accountID = regexp.MustCompile(`\b\d{12}\b`)    // an AWS account number
-	arnTail   = regexp.MustCompile(`/([^/:\s]+)\z`) // the resource name after the last '/' of an ARN
+	accountID = regexp.MustCompile(`\b\d{12}\b`)
+	arnTail   = regexp.MustCompile(`/([^/:\s]+)\z`)
 )
 
-// TestRepoFilesDoNotLeakLocalNames fails if any real local identifier reaches a committable
-// file (tracked or untracked-but-not-ignored). The forbidden set comes from the live
-// environment, never from hardcoded names — so this test stays cluster-agnostic while still
-// catching a name that only the author's machine knows.
 func TestRepoFilesDoNotLeakLocalNames(t *testing.T) {
 	root, err := repoRoot()
 	if err != nil {
@@ -90,35 +82,16 @@ func TestRepoFilesDoNotLeakLocalNames(t *testing.T) {
 func collectForbidden(root string) ([]string, error) {
 	set := map[string]bool{}
 
-	add := func(name string) {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			return
-		}
-		// An ARN context/cluster name (arn:aws:eks:…:<account>:cluster/<name>) is itself never in
-		// the repo, but its account ID and cluster name must not be — forbid those parts, not the ARN.
-		if strings.Contains(name, "arn:") {
-			for _, id := range accountID.FindAllString(name, -1) {
-				addToken(set, id, true)
-			}
-			if m := arnTail.FindStringSubmatch(name); m != nil {
-				addToken(set, m[1], false)
-			}
-			return
-		}
-		addToken(set, name, false)
-	}
-
 	if cfg, err := clientcmd.NewDefaultClientConfigLoadingRules().Load(); err == nil {
 		for n, c := range cfg.Contexts {
-			add(n)
-			add(c.Namespace)
+			addKubeName(set, n)
+			addKubeName(set, c.Namespace)
 		}
 		for n := range cfg.Clusters {
-			add(n)
+			addKubeName(set, n)
 		}
 		for n := range cfg.AuthInfos {
-			add(n)
+			addKubeName(set, n)
 		}
 	}
 
@@ -128,7 +101,7 @@ func collectForbidden(root string) ([]string, error) {
 	}
 	for _, tok := range tokens {
 		if !allowlist[strings.ToLower(tok)] {
-			set[tok] = true // explicit: used verbatim, no length filter
+			set[tok] = true
 		}
 	}
 
@@ -138,6 +111,32 @@ func collectForbidden(root string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+func addKubeName(set map[string]bool, name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	if strings.Contains(name, "arn:") {
+		for _, id := range accountID.FindAllString(name, -1) {
+			addToken(set, id, true)
+		}
+		if m := arnTail.FindStringSubmatch(name); m != nil {
+			addToken(set, m[1], false)
+		}
+		return
+	}
+	addToken(set, name, false)
+}
+
+func TestARNComponents(t *testing.T) {
+	const arn = "arn:aws:eks:us-west-2:111122223333:cluster/prod-cluster"
+	set := map[string]bool{}
+	addKubeName(set, arn)
+	if !set["111122223333"] || !set["prod-cluster"] || set[arn] {
+		t.Errorf("scan ARN account and resource separately: got %v", set)
+	}
 }
 
 func addToken(set map[string]bool, tok string, isAccountID bool) {
@@ -186,10 +185,7 @@ func readDenylist(root string) ([]string, error) {
 	return toks, nil
 }
 
-// gitGrep returns the repo files containing token (case-insensitive, literal). `--untracked`
-// extends the scan to files not yet staged — a leak is caught before it can be committed —
-// while still honoring .gitignore (HANDOFF.md and .leakcheck stay exempt). Lock/sum files are
-// excluded — a 12-digit dependency hash is not an account-ID leak.
+// Include untracked files but honor Git ignores. Dependency hashes can resemble account IDs.
 func gitGrep(root, token string) ([]string, error) {
 	cmd := exec.Command("git", "grep", "-I", "-F", "-i", "-l", "--untracked", "-e", token,
 		"--", ".", ":!go.sum", ":!flake.lock", ":!.leakcheck")

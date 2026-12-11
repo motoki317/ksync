@@ -100,13 +100,9 @@ func TestSelectContext(t *testing.T) {
 		want     string
 		wantErr  string
 	}{
-		// No override: a lone concrete entry is the target; ksync never reads the
-		// host current-context, so nothing else is consulted.
 		{name: "single literal auto-selected", allowed: []string{"docker-desktop"}, want: "docker-desktop"},
-		// No override but ambiguous: fail closed rather than guess a cluster.
 		{name: "multiple contexts fail closed", allowed: []string{"docker-desktop", "k3d-dev"}, wantErr: "allowedContexts lists 2 contexts"},
 		{name: "single glob has no concrete target", allowed: []string{"k3s-*"}, wantErr: "is a glob"},
-		// Override disambiguates, but must still match an entry.
 		{name: "override picks among many", allowed: []string{"docker-desktop", "k3d-dev"}, override: "k3d-dev", want: "k3d-dev"},
 		{name: "override matches glob", allowed: []string{"docker-desktop", "k3s-*"}, override: "k3s-feature-b", want: "k3s-feature-b"},
 		{name: "override anchored, no partial match", allowed: []string{"k3s-*"}, override: "prod-k3s-x", wantErr: `--context "prod-k3s-x" is not in allowedContexts`},
@@ -244,8 +240,6 @@ apps:
 	}
 }
 
-// An explicit build name overrides the image-derived default; it is what the
-// watch prompt and progress rows label the image by.
 func TestParse_BuildNameExplicit(t *testing.T) {
 	yml := `
 allowedContexts: [docker-desktop]
@@ -265,8 +259,6 @@ apps:
 	}
 }
 
-// Two builds in one app may not share a name (defaulted or explicit), or the
-// prompt could not tell their rows apart.
 func TestParse_BuildNameDuplicateInApp(t *testing.T) {
 	yml := `
 allowedContexts: [docker-desktop]
@@ -356,7 +348,6 @@ apps:
 	if len(cfg.BuildGroups) != 2 || cfg.BuildGroups[0].Name != "go-components" {
 		t.Fatalf("BuildGroups = %+v", cfg.BuildGroups)
 	}
-	// Parallel defaults to false (serialize) and round-trips when set.
 	if cfg.BuildGroups[0].Parallel {
 		t.Errorf("go-components Parallel = true, want false (the default is serialize)")
 	}
@@ -378,29 +369,25 @@ apps:
 
 func TestApp_BuildBatches(t *testing.T) {
 	app := App{Build: []Build{
-		{Image: "dashboard"},               // 0 ungrouped
-		{Image: "controller", Group: "go"}, // 1
-		{Image: "sablier"},                 // 2 ungrouped
-		{Image: "gateway", Group: "go"},    // 3
-		{Image: "migrate", Group: "go"},    // 4
+		{Image: "dashboard"},
+		{Image: "controller", Group: "go"},
+		{Image: "sablier"},
+		{Image: "gateway", Group: "go"},
+		{Image: "migrate", Group: "go"},
 	}}
 
-	// All entries dirty: each ungrouped is its own batch; the group coalesces at
-	// its first member's position.
 	got := app.BuildBatches([]int{0, 1, 2, 3, 4})
 	want := [][]int{{0}, {1, 3, 4}, {2}}
 	if !slices.EqualFunc(got, want, slices.Equal[[]int]) {
 		t.Errorf("BuildBatches(all) = %v, want %v", got, want)
 	}
 
-	// Only some group members dirty: the batch carries just those.
 	got = app.BuildBatches([]int{3, 4})
 	want = [][]int{{3, 4}}
 	if !slices.EqualFunc(got, want, slices.Equal[[]int]) {
 		t.Errorf("BuildBatches(partial group) = %v, want %v", got, want)
 	}
 
-	// A single ungrouped entry.
 	got = app.BuildBatches([]int{2})
 	want = [][]int{{2}}
 	if !slices.EqualFunc(got, want, slices.Equal[[]int]) {
@@ -509,7 +496,7 @@ apps:
       - image: shared
         context: ../src/two
 `,
-			wantErr: []string{"apps[1] (shop) build[0]", `image "shared"`, `"api-b"`},
+			wantErr: []string{"apps[1] (shop) build[0]", `image "shared"`, "already has a build definition", `"api-b"`},
 		},
 		{
 			name: "grouped build references unknown group",
@@ -607,7 +594,7 @@ apps:
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := Parse([]byte(tt.yml), "/cfg")
 			if err == nil {
-				t.Fatal("Parse succeeded, want validation error")
+				t.Fatalf("Parse succeeded, want validation error containing %v", tt.wantErr)
 			}
 			for _, want := range tt.wantErr {
 				if !strings.Contains(err.Error(), want) {
@@ -650,7 +637,7 @@ func TestParse_ValidationErrors(t *testing.T) {
 	tests := []struct {
 		name    string
 		yml     string
-		wantErr []string // substrings that must all appear in the error
+		wantErr []string
 	}{
 		{
 			name:    "missing allowedContexts",
@@ -866,7 +853,6 @@ func TestLoad_RejectsAppDirWithoutKustomization(t *testing.T) {
 }
 
 func TestLoad_AcceptsAnyRecognizedKustomizationFileName(t *testing.T) {
-	// kustomize recognizes three file names; ksync must accept all of them.
 	for _, name := range []string{"kustomization.yaml", "kustomization.yml", "Kustomization"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1101,7 +1087,6 @@ func TestSortByNeeds_PlacesDependenciesFirst(t *testing.T) {
 }
 
 func TestSortByNeeds_BreaksTiesByDeclarationOrder(t *testing.T) {
-	// Diamond: top is needed by both mid apps; bottom needs both mids.
 	apps := []App{
 		{Name: "bottom", Needs: []string{"mid-b", "mid-a"}},
 		{Name: "mid-b", Needs: []string{"top"}},
@@ -1143,13 +1128,20 @@ func mustWriteFile(t *testing.T, path, content string) {
 func TestMatchedViaGlob(t *testing.T) {
 	cfg := &Config{AllowedContexts: []string{"docker-desktop", "k3s-*"}}
 	cases := map[string]bool{
-		"docker-desktop": false, // exact entry
-		"k3s-abc":        true,  // only via glob
-		"unlisted":       false, // matches nothing
+		"docker-desktop": false,
+		"k3s-abc":        true,
+		"unlisted":       false,
 	}
 	for name, want := range cases {
 		if got := cfg.MatchedViaGlob(name); got != want {
 			t.Errorf("MatchedViaGlob(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestSortByNeeds_NewlyRunnableAppWinsByDeclarationOrder(t *testing.T) {
+	apps := []App{{Name: "a", Needs: []string{"b"}}, {Name: "b"}, {Name: "c"}}
+	if got := SortByNeeds(apps); !sameOrder(got, "b", "a", "c") {
+		t.Errorf("earliest-declared runnable app must go next: got %v, want [b a c]", names(got))
 	}
 }

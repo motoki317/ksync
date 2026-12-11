@@ -1,6 +1,3 @@
-# App release: pushing a vX.Y.Z tag publishes a GitHub Release (cross-platform
-# binaries + changelog) via GoReleaser (.goreleaser.yaml). The Nix flake
-# (`nix run github:motoki317/ksync`) is the other supported install path.
 name: Release
 
 on:
@@ -8,7 +5,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write # create the GitHub Release and upload assets
+  contents: write # Upload release assets.
 
 jobs:
   goreleaser:

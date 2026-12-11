@@ -1,0 +1,4 @@
+allowedContexts:
+  - docker-desktop
+apps:
+  - path: apps/shop

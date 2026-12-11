@@ -6,24 +6,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// devTagPattern matches a ksync content-addressed dev tag (ksync-<12 hex>, see
-// internal/build). Only these tags are carried forward in a diff — any other tag
-// is a real ref whose diff must show.
 var devTagPattern = regexp.MustCompile(`^ksync-[0-9a-f]{12}$`)
 
-// CarryForwardBuildTags suppresses the per-build dev-tag churn in `ksync diff`:
-// for each build image repo, when the live cluster currently runs it at a ksync
-// dev tag (ksync-<12hex>), that ref is injected into the rendered target through
-// the same field-spec-aware path SetImages uses — so the target's image fields,
-// including CRD-embedded ones declared via the kustomization's `configurations:`,
-// match live and drop out of the diff (and pick up the identical
-// Always→IfNotPresent fix). A repo with no managed live image, an inconsistent
-// set, or a non-ksync tag is left untouched so its real diff shows. It returns
-// the repos it carried forward (in `repos` order), for the caller's note.
-//
-// `diff` does not build, so the carried tag is the *current* deployed one: an
-// edited-but-unsynced source change does not appear as an image diff (diff
-// cannot know the new content hash without building).
+// CarryForwardBuildTags applies agreed live dev tags via SetImages and returns the matched
+// repos in input order. Diff does not build, so it cannot predict tags for unsynced edits.
 func (res *Result) CarryForwardBuildTags(live []*unstructured.Unstructured, repos []string) ([]string, error) {
 	tags := LiveDevTags(live, repos)
 	if len(tags) == 0 {
@@ -43,12 +29,7 @@ func (res *Result) CarryForwardBuildTags(live []*unstructured.Unstructured, repo
 	return carried, nil
 }
 
-// ReferencedRepos returns the set of image repos referenced anywhere in the
-// rendered objects (deep-walked, so a CRD-embedded image counts). `ksync diff`
-// uses it to drop a `build:` entry whose image the manifests no longer deploy:
-// such an orphaned entry would otherwise produce a phantom "shown at source ref"
-// note and wrongly keep the app out of "in sync", though a sync would change no
-// image. The repo extraction matches SetImages/LiveDevTags.
+// ReferencedRepos includes CRD image fields so diff only reports builds the app deploys.
 func (res *Result) ReferencedRepos() map[string]bool {
 	repos := map[string]bool{}
 	for _, o := range res.Objects {
@@ -59,20 +40,15 @@ func (res *Result) ReferencedRepos() map[string]bool {
 	return repos
 }
 
-// LiveDevTags returns, for each requested repo, the ksync dev tag the live
-// objects run it at — but only when every occurrence agrees and the tag matches
-// ksync-<12hex>. A repo absent, inconsistent, or seen at any non-ksync ref is
-// omitted, so callers can keep the manifest ref. It deep-walks the
-// objects for image references (any `image` string and the `image.reference` OCI
-// volume path), so a CRD's non-standard image path is covered without the field
-// specs. Pure, so the rule is unit-tested without a cluster.
+// LiveDevTags omits missing repos and repos whose live refs disagree or lack a dev tag.
+// It checks image strings and OCI volume references even inside custom resources.
 func LiveDevTags(objs []*unstructured.Unstructured, repos []string) map[string]string {
 	want := make(map[string]bool, len(repos))
 	for _, r := range repos {
 		want[r] = true
 	}
-	found := map[string]string{}  // repo -> dev tag (first seen)
-	conflict := map[string]bool{} // repo -> saw a disagreeing or non-ksync ref
+	found := map[string]string{}
+	conflict := map[string]bool{}
 	for _, o := range objs {
 		for _, ref := range collectImageRefs(o.Object) {
 			repo, tag := splitImageRef(ref)
@@ -80,7 +56,7 @@ func LiveDevTags(objs []*unstructured.Unstructured, repos []string) map[string]s
 				continue
 			}
 			if !devTagPattern.MatchString(tag) {
-				conflict[repo] = true // a non-ksync ref disqualifies the repo
+				conflict[repo] = true
 				continue
 			}
 			if prev, ok := found[repo]; ok {
@@ -101,10 +77,6 @@ func LiveDevTags(objs []*unstructured.Unstructured, repos []string) map[string]s
 	return out
 }
 
-// collectImageRefs deep-walks a decoded object for container image references:
-// every string value at an `image` key, plus the `image.reference` string of an
-// OCI volume source. Walking by key rather than by path makes it agnostic to
-// where the image sits, so a CRD-embedded image is found too.
 func collectImageRefs(v any) []string {
 	var out []string
 	var walk func(any)

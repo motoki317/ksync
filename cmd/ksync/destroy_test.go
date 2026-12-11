@@ -11,13 +11,8 @@ import (
 	"github.com/motoki317/ksync/internal/engine"
 )
 
-// destroyApps must sync each app to an empty target with Prune, AllowEmpty, and
-// FailFast: without AllowEmpty the empty-render guard would refuse every destroy,
-// and without FailFast a wedged delete (an RBAC-forbidden or webhook-denied
-// prune) would be retried for --timeout instead of surfacing at once. It also
-// reports each app and visits them in the given order.
 func TestDestroyApps_PrunesEachWithAllowEmptyInOrder(t *testing.T) {
-	apps := []config.App{{Name: "api-b"}, {Name: "db"}} // caller-supplied deletion order
+	apps := []config.App{{Name: "db"}, {Name: "api-b", Needs: []string{"db"}}}
 	var order []string
 	var opts []engine.SyncOptions
 	sync := func(_ context.Context, app string, o engine.SyncOptions) (engine.Outcome, error) {
@@ -38,17 +33,15 @@ func TestDestroyApps_PrunesEachWithAllowEmptyInOrder(t *testing.T) {
 		}
 	}
 	if got := strings.Join(order, ","); got != "api-b,db" {
-		t.Errorf("destroy order = %q, want api-b,db", got)
+		t.Errorf("destroy dependents before their needs: got %q, want api-b,db", got)
 	}
 	if got := strings.Join(reported, ","); got != "api-b,db" {
 		t.Errorf("reported = %q, want every app reported", got)
 	}
 }
 
-// A failed delete stops the run and names the app, so a wedged teardown is not
-// masked by continuing to the next app.
 func TestDestroyApps_StopsAndNamesAppOnError(t *testing.T) {
-	apps := []config.App{{Name: "api-b"}, {Name: "db"}}
+	apps := []config.App{{Name: "db"}, {Name: "api-b", Needs: []string{"db"}}}
 	calls := 0
 	sync := func(_ context.Context, _ string, _ engine.SyncOptions) (engine.Outcome, error) {
 		calls++

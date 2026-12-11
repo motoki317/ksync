@@ -11,7 +11,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Profile defaults belong to each fixture, not the shell that runs the suite.
+	// Ignore the invoking shell's profile default.
 	if err := os.Unsetenv(profileEnv); err != nil {
 		panic(err)
 	}

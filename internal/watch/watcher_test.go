@@ -3,6 +3,7 @@ package watch
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestIgnored(t *testing.T) {
 		{"/repo/apps/api-b/values.yaml~", true},
 		{"/repo/apps/api-b/.values.yaml.swp", true},
 		{"/repo/apps/api-b/.#values.yaml", true},
-		{"/repo/apps/api-b/4913", true}, // vim's write-permission probe
+		{"/repo/apps/api-b/4913", true},
 	}
 	for _, tt := range tests {
 		if got := Ignored(tt.path); got != tt.want {
@@ -47,18 +48,16 @@ func TestWatcher_SeesFilesInDirectoriesCreatedAfterStart(t *testing.T) {
 	tmp := t.TempDir()
 	w := newTestWatcher(t, tmp)
 
-	// The new directory must be picked up dynamically (fsnotify itself is
-	// not recursive), so a file created inside it afterwards is seen.
 	newDir := filepath.Join(tmp, "new")
 	if err := os.Mkdir(newDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond) // allow the watcher to register the new dir
+	expectEvent(t, w, newDir)
 	target := filepath.Join(newDir, "values.yaml")
 	if err := os.WriteFile(target, []byte("x: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	expectEvent(t, w, target)
+	t.Run("new directory must be registered for child events", func(t *testing.T) { expectEvent(t, w, target) })
 }
 
 func TestWatcher_SkipPredicatePrunesDirectories(t *testing.T) {
@@ -79,8 +78,14 @@ func TestWatcher_SkipPredicatePrunesDirectories(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = w.Close() })
 
-	// A change in the pruned directory must produce no event; one in the
-	// kept directory proves the watcher is alive and ordering the check.
+	registrations := w.fsw.WatchList()
+	if slices.Contains(registrations, skipped) {
+		t.Error("pruned directory must not be registered")
+	}
+	if !slices.Contains(registrations, kept) {
+		t.Error("kept directory must be registered")
+	}
+
 	if err := os.WriteFile(filepath.Join(skipped, "artifact"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -98,14 +103,23 @@ func TestWatcher_SkipPredicatePrunesDirectories(t *testing.T) {
 	}
 }
 
+func TestWatcher_SkippableRequiresEveryCoveringRootToSkip(t *testing.T) {
+	outer := Root{Path: t.TempDir(), Skip: func(string) bool { return true }}
+	inner := Root{Path: filepath.Join(outer.Path, "inner")}
+	for _, roots := range [][]Root{{outer, inner}, {inner, outer}} {
+		w := Watcher{roots: roots}
+		if w.skippable(filepath.Join(inner.Path, "child")) {
+			t.Errorf("every covering root must skip the directory, first root = %s", roots[0].Path)
+		}
+	}
+}
+
 func TestWatcher_OverlappingRootKeepsSkippedDirWatched(t *testing.T) {
 	tmp := t.TempDir()
 	inner := filepath.Join(tmp, "manifests")
 	if err := os.MkdirAll(inner, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The outer root prunes everything below it, but the inner root (a
-	// manifest dir living inside a build context) must stay watched.
 	w, err := NewWatcher([]Root{
 		{Path: tmp, Skip: func(dir string) bool { return dir != tmp }},
 		{Path: inner},
@@ -136,8 +150,6 @@ func newTestWatcher(t *testing.T, roots ...string) *Watcher {
 	return w
 }
 
-// expectEvent waits until the watcher reports an event for path (other paths
-// may be reported around it, e.g. the parent dir).
 func expectEvent(t *testing.T, w *Watcher, path string) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)

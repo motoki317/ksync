@@ -5,19 +5,13 @@ import (
 	"os"
 )
 
-// Footer is a multi-line block pinned to the bottom of the terminal, below any
-// build lines, re-rendered from a caller-supplied function on every animation
-// tick — used for the live run summary that stays visible and updates as a sync
-// proceeds. Off a terminal it is inert: the caller still prints a final summary,
-// so nothing is lost in pipes/CI.
+// Footer pins a summary below the live stages. It is inert off a terminal.
 type Footer struct {
 	active bool
 }
 
-// StartFooter pins render's output to the bottom of the terminal and refreshes
-// it ~10×/s. render returns the block's current lines (no trailing newlines); it
-// is called from the animation goroutine, so it must be safe to call
-// concurrently with the caller's own updates to whatever state it reads.
+// StartFooter calls render on each repaint. Return lines without trailing newlines
+// and protect any state the caller updates concurrently.
 func StartFooter(w io.Writer, c Colors, render func() []string) *Footer {
 	f := &Footer{}
 	if !isLive(w, c) {
@@ -29,9 +23,7 @@ func StartFooter(w io.Writer, c Colors, render func() []string) *Footer {
 	return f
 }
 
-// Stop removes the live footer. The caller prints the final summary itself (so
-// it appears in piped/CI output too, where the footer never ran). Safe to call
-// on an inert Footer.
+// Stop removes the footer without committing it. The caller prints the final summary even off a terminal.
 func (f *Footer) Stop() {
 	if f == nil || !f.active {
 		return

@@ -8,26 +8,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// resourceHealth is the health.HealthOverride ksync passes everywhere it reads
-// resource health — gitops-engine's sync-wave gate (sync.WithHealthOverride) and
-// ksync's own post-apply gate. gitops-engine has no built-in health check for
-// custom resources, so without an override a CR reads as healthy the instant it
-// exists and a sync wave never waits for it. This supplies health for such CRs
-// from their controller-maintained .status, the way ArgoCD's resource
-// customizations do — so a later-wave consumer waits for an earlier-wave
-// dependency (an ECK Elasticsearch) to actually serve.
-//
-// A GroupKind with no entry returns (nil, nil) and falls through to
-// gitops-engine's built-in checks — the same contract ArgoCD's Lua override
-// follows (an empty health script means "use the built-in").
+// Use the same custom health checks for sync waves and the final gate.
+// A nil override result leaves the engine's built-in checks in effect.
 var resourceHealth health.HealthOverride = customResourceHealth{}
 
-// crHealthFunc assesses one custom resource's health from its live object.
 type crHealthFunc func(*unstructured.Unstructured) *health.HealthStatus
 
-// crHealthChecks maps a custom resource's GroupKind to its health assessment.
-// Each entry ports the matching ArgoCD resource_customizations health.lua so
-// ksync's wave ordering matches ArgoCD's; add an entry to gate a new CR kind.
+// Port ArgoCD's resource_customizations health.lua checks so waves wait for the same resources.
 var crHealthChecks = map[schema.GroupKind]crHealthFunc{
 	{Group: "elasticsearch.k8s.elastic.co", Kind: "Elasticsearch"}: eckElasticsearchHealth,
 }
@@ -41,13 +28,8 @@ func (customResourceHealth) GetResourceHealth(obj *unstructured.Unstructured) (*
 	return nil, nil
 }
 
-// eckElasticsearchHealth ports ArgoCD's
-// resource_customizations/elasticsearch.k8s.elastic.co/Elasticsearch/health.lua.
-// The ECK operator rolls node count and cluster colour into the Elasticsearch
-// CR's .status; this reads them so the CR is Healthy only once every desired
-// node is up and the cluster is green. Until then it returns Progressing or
-// Unknown, which holds the sync wave — gitops-engine advances a wave only on
-// Healthy, fails it on Degraded, and keeps waiting on Progressing/Unknown.
+// ArgoCD's elasticsearch.k8s.elastic.co/Elasticsearch/health.lua gates on node count and color.
+// Progressing and Unknown hold the wave, while Degraded fails it.
 func eckElasticsearchHealth(obj *unstructured.Unstructured) *health.HealthStatus {
 	unknown := &health.HealthStatus{
 		Status:  health.HealthStatusUnknown,
@@ -59,8 +41,6 @@ func eckElasticsearchHealth(obj *unstructured.Unstructured) *health.HealthStatus
 		return unknown
 	}
 
-	// Desired size is the sum of every nodeSet's count — the spec's source of
-	// truth for the cluster; availableNodes must reach it before the cluster is up.
 	var desired int64
 	nodeSets, _, _ := unstructured.NestedSlice(obj.Object, "spec", "nodeSets")
 	for _, ns := range nodeSets {
@@ -83,8 +63,7 @@ func eckElasticsearchHealth(obj *unstructured.Unstructured) *health.HealthStatus
 		return unknown
 	}
 
-	// availableNodes == desired: classify on phase + colour, both of which the
-	// upstream script requires to be present before trusting the phase.
+	// The upstream check needs both phase and color before it trusts the phase.
 	phase, phaseOK, _ := unstructured.NestedString(obj.Object, "status", "phase")
 	colour, colourOK, _ := unstructured.NestedString(obj.Object, "status", "health")
 	if !phaseOK || !colourOK {

@@ -7,25 +7,15 @@ import (
 	"golang.org/x/text/width"
 )
 
-// The live block paints each logical line on exactly one physical terminal row
-// and erases by moving the cursor up one row per line. That accounting only
-// holds if no line is wider than the terminal — a single wrapped line throws off
-// every subsequent erase and the block corrupts (the classic symptom: spinner
-// frames piling up instead of updating in place). Measuring width by rune count
-// breaks this the moment a wide rune appears: an emoji like 🔨 is one rune but
-// two columns, so a line sized by rune count overflows by one and wraps. These
-// helpers measure and clamp by true display width so the one-row invariant holds.
+// Cursor-up erases physical rows. Count columns, not runes, so wide glyphs do not wrap onto another row.
 
-// runeWidth returns the number of terminal columns r occupies: 0 for combining
-// marks, variation selectors and zero-width format characters; 2 for East-Asian
-// Wide/Fullwidth runes (CJK and most emoji); 1 otherwise.
 func runeWidth(r rune) int {
 	switch {
 	case r == 0:
 		return 0
-	case unicode.Is(unicode.Mn, r), unicode.Is(unicode.Me, r): // combining marks, variation selectors
+	case unicode.Is(unicode.Mn, r), unicode.Is(unicode.Me, r): // combining marks and variation selectors
 		return 0
-	case r == 0x200d, r == 0xfeff, r >= 0x200b && r <= 0x200f: // ZWJ and zero-width format chars
+	case r == 0x200d, r == 0xfeff, r >= 0x200b && r <= 0x200f: // zero-width format characters, including the joiner
 		return 0
 	}
 	switch width.LookupRune(r).Kind() {
@@ -35,25 +25,21 @@ func runeWidth(r rune) int {
 	return 1
 }
 
-// ansiAt reports the CSI escape sequence beginning at rs[i] (e.g. a "\x1b[1m"
-// color code) and its length in runes, or ("", 0) if none starts there. Such
-// sequences are emitted but occupy no columns, so width math must skip them.
+// CSI sequences occupy no display columns.
 func ansiAt(rs []rune, i int) (string, int) {
 	if rs[i] != 0x1b || i+1 >= len(rs) || rs[i+1] != '[' {
 		return "", 0
 	}
 	j := i + 2
-	for j < len(rs) && (rs[j] < 0x40 || rs[j] > 0x7e) { // CSI ends at its final byte 0x40–0x7E
+	for j < len(rs) && (rs[j] < 0x40 || rs[j] > 0x7e) { // CSI final bytes range from 0x40 to 0x7e
 		j++
 	}
 	if j < len(rs) {
-		j++ // include the final byte
+		j++
 	}
 	return string(rs[i:j]), j - i
 }
 
-// displayWidth returns how many terminal columns s occupies, ignoring ANSI
-// escape sequences and counting each rune by runeWidth.
 func displayWidth(s string) int {
 	rs := []rune(s)
 	w := 0
@@ -68,12 +54,7 @@ func displayWidth(s string) int {
 	return w
 }
 
-// clampANSI truncates s so its visible content occupies at most max display
-// columns, marking a cut with an ellipsis. ANSI escape sequences are copied
-// through verbatim and never counted; if the cut falls inside colored text a
-// reset is appended so color cannot bleed past the line. A line that already
-// fits is returned unchanged. This is the single guarantee the live block relies
-// on: every line it paints is at most the terminal's width, hence one row.
+// A cut inside styled text needs a reset so its color does not bleed into the next line.
 func clampANSI(s string, max int) string {
 	if max <= 0 {
 		return ""
@@ -81,7 +62,7 @@ func clampANSI(s string, max int) string {
 	if displayWidth(s) <= max {
 		return s
 	}
-	budget := max - 1 // reserve one column for the ellipsis
+	budget := max - 1
 	rs := []rune(s)
 	var b strings.Builder
 	w, sawSGR := 0, false

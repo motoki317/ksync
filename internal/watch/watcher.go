@@ -10,30 +10,22 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-// Root is one watched root. Skip prunes directories beneath it whose content
-// cannot matter (dockerignored build-context subtrees) — pruning matters
-// beyond noise: fsnotify on macOS holds one kqueue descriptor per watched
-// directory, so walking a large excluded tree exhausts the fd limit. nil
-// watches everything under Path.
+// Skip prunes directories to save watch descriptors on macOS. Nil watches all subdirectories.
 type Root struct {
 	Path string
 	Skip func(dir string) bool
 }
 
-// Watcher reports file changes under a set of roots, recursively. fsnotify
-// only watches single directories, so the Watcher walks each root at
-// SetRoots time and registers directories created later as they appear.
+// fsnotify watches individual directories, so Watcher registers existing and newly created subdirectories.
 type Watcher struct {
 	fsw *fsnotify.Watcher
 
 	mu    sync.Mutex
 	roots []Root
 
-	// Events carries changed file paths, already filtered of VCS/editor
-	// noise. Closed when the watcher closes.
+	// Events omits editor and VCS noise. Closure of either output signals the watcher has stopped.
 	Events chan string
-	// Errors carries watch-infrastructure errors (the loop logs and
-	// continues; a broken watch is not fatal to running syncs).
+	// Errors reports watch failures without stopping active syncs.
 	Errors chan error
 }
 
@@ -51,10 +43,8 @@ func NewWatcher(roots []Root) (*Watcher, error) {
 	return w, nil
 }
 
-// SetRoots replaces the root set and starts watching roots not yet observed.
-// Roots that disappeared from the set stay registered with fsnotify — the
-// mapping decides relevance of events, not the watcher — and roots that do
-// not exist yet are skipped; a later SetRoots picks them up once created.
+// SetRoots skips missing paths until a later call. Old watches stay registered
+// because Mapping filters events against the current roots.
 func (w *Watcher) SetRoots(roots []Root) error {
 	w.mu.Lock()
 	w.roots = roots
@@ -68,9 +58,7 @@ func (w *Watcher) SetRoots(roots []Root) error {
 	return firstErr
 }
 
-// add starts watching a root. Directories are walked recursively; for a file
-// root its parent directory is watched (events for siblings are filtered out
-// downstream by the Mapping).
+// Watch a file's parent so replacements are visible. Mapping filters sibling events.
 func (w *Watcher) add(root string) error {
 	st, err := os.Stat(root)
 	if err != nil {
@@ -93,10 +81,6 @@ func (w *Watcher) add(root string) error {
 	})
 }
 
-// skippable reports whether every root covering dir prunes it. One covering
-// root that wants the directory watched keeps it watched — roots overlap
-// (a manifest dir inside a build context, two builds sharing a context), and
-// pruning is only safe when no observer cares.
 func (w *Watcher) skippable(dir string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -125,14 +109,13 @@ func (w *Watcher) run() {
 				close(w.Events)
 				return
 			}
-			// Chmod-only events carry no content change (macOS surfaces
-			// plain mtime updates this way too, but those pair with Write).
+			// Chmod alone changes no content. On macOS an mtime update can pair Chmod with Write.
 			if ev.Op == fsnotify.Chmod || Ignored(ev.Name) {
 				continue
 			}
 			if ev.Op&fsnotify.Create != 0 {
 				if st, err := os.Stat(ev.Name); err == nil && st.IsDir() && !w.skippable(ev.Name) {
-					_ = w.add(ev.Name) // best-effort; a failed add surfaces as missed events, not a crash
+					_ = w.add(ev.Name)
 				}
 			}
 			w.Events <- ev.Name
@@ -146,8 +129,6 @@ func (w *Watcher) run() {
 	}
 }
 
-// Ignored reports paths whose changes can never affect rendered output: VCS
-// internals and editor temp/backup/lock files.
 func Ignored(path string) bool {
 	for _, seg := range strings.Split(path, string(filepath.Separator)) {
 		if seg == ".git" {

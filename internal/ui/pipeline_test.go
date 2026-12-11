@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// clock is a hand-advanced time source so stage elapsed times are deterministic.
 type clock struct{ t time.Time }
 
 func (c *clock) now() time.Time { return c.t }
@@ -17,27 +16,22 @@ func (c *clock) add(d time.Duration) time.Time {
 	return c.t
 }
 
-// newPipe builds a pipeline on a non-terminal writer (tty=false, so the live
-// console singleton is never touched) with color off (plain, assertable text),
-// for testing render output via lines() and the plain Done/Finish paths.
 func newPipe(buf *bytes.Buffer, app string, expand bool, clk *clock) *Pipeline {
 	return startPipeline(buf, Colors{}, app, expand, clk.now)
 }
 
-// A build app's pipeline renders an app header with its stages as rows, named by
-// kind (Build/Import/Deploy), ordered build→import→deploy regardless of when
-// each was added, and with the not-yet-started deploy shown as a pending row.
 func TestPipeline_TreeNamesAndOrdersStages(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
 	p := newPipe(&buf, "ns-system", true, clk)
-	p.Deploy() // added first, but phase-ordered last
+	p.Deploy()
+	p.Import("ns-dashboard")
 	p.Build("ns-dashboard")
 	p.Build("go-components (5)")
 
 	lines := p.lines('⠹')
-	if len(lines) != 4 {
-		t.Fatalf("want header + 3 rows, got %d lines: %q", len(lines), lines)
+	if len(lines) != 5 {
+		t.Fatalf("want header + 4 rows, got %d lines: %q", len(lines), lines)
 	}
 	if !strings.Contains(lines[0], "ns-system") {
 		t.Errorf("line 0 should be the app header, got %q", lines[0])
@@ -48,18 +42,17 @@ func TestPipeline_TreeNamesAndOrdersStages(t *testing.T) {
 	if !strings.Contains(lines[2], "Build") || !strings.Contains(lines[2], "go-components (5)") {
 		t.Errorf("row 2 should be the group build, got %q", lines[2])
 	}
-	// Deploy sorts last even though it was added first, and shows pending (○)
-	// while the builds run — the "future stage" the developer can see waiting.
-	if !strings.Contains(lines[3], "Deploy") || !strings.Contains(lines[3], "○") {
-		t.Errorf("row 3 should be the pending deploy, got %q", lines[3])
+	if !strings.Contains(lines[3], "Import") {
+		t.Errorf("import must follow builds and precede deploy, got %q", lines)
 	}
-	if !strings.Contains(lines[3], IconDeploy) {
-		t.Errorf("deploy row should lead with the deploy icon, got %q", lines[3])
+	if !strings.Contains(lines[4], "Deploy") || !strings.Contains(lines[4], "○") {
+		t.Errorf("row 4 should be the pending deploy, got %q", lines[4])
+	}
+	if !strings.Contains(lines[4], IconDeploy) {
+		t.Errorf("deploy row should lead with the deploy icon, got %q", lines[4])
 	}
 }
 
-// The deploy row transitions pending → running → done, and a finished stage
-// reports its elapsed time.
 func TestPipeline_StageLifecycle(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
@@ -82,8 +75,6 @@ func TestPipeline_StageLifecycle(t *testing.T) {
 	}
 }
 
-// An app with no builds (expand=false, deploy only) collapses to one line with
-// the app name inline — infra apps stay compact instead of growing a header.
 func TestPipeline_DeployOnlyCollapses(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
@@ -99,8 +90,6 @@ func TestPipeline_DeployOnlyCollapses(t *testing.T) {
 	}
 }
 
-// A build app never collapses, even before any build row is added: the deploy
-// pending row shows under the header so the upcoming work is visible at once.
 func TestPipeline_ExpandNeverCollapses(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
@@ -111,10 +100,6 @@ func TestPipeline_ExpandNeverCollapses(t *testing.T) {
 	}
 }
 
-// Off a terminal a build app streams its per-stage result lines as they finish
-// (the buildx model — line-by-line output is covered in streaming_test.go), then
-// Finish commits just the deploy result line; the slowest-first recap (Recap)
-// carries the per-app total.
 func TestPipeline_NonTTYBuildStreamsThenCommitsDeployLine(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -124,7 +109,6 @@ func TestPipeline_NonTTYBuildStreamsThenCommitsDeployLine(t *testing.T) {
 	b := p.Build("img")
 	clk.add(time.Second)
 	b.Done(nil)
-	// The build's result line streamed as it finished, so the buffer is not empty.
 	if !strings.Contains(buf.String(), "ns-system/img build [1.0s] │ ✓") {
 		t.Errorf("a build's result line should stream as it finishes, got %q", buf.String())
 	}
@@ -146,9 +130,6 @@ func TestPipeline_NonTTYBuildStreamsThenCommitsDeployLine(t *testing.T) {
 	}
 }
 
-// A finished build app commits its full stage tree — each build/import row and
-// the deploy row keep their final time — instead of collapsing to the deploy
-// line, so the per-stage timings survive after the run.
 func TestPipeline_CommittedTreeKeepsStageTimes(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
@@ -165,9 +146,6 @@ func TestPipeline_CommittedTreeKeepsStageTimes(t *testing.T) {
 	d.Done(nil)
 
 	lines := p.committedTree(CommitInfo{Summary: "21 applied", Symbol: "✓"})
-	// The header is the app name followed by the group's total wall-clock: builds
-	// overlap, so the span runs from the first build start to the deploy end
-	// (0→80→88→200s here = 3m20s), not the sum of the rows.
 	if !strings.HasPrefix(lines[0], "ns-system") || !strings.Contains(lines[0], "3m20s") {
 		t.Errorf("header should be the app name with the group total 3m20s, got %q", lines[0])
 	}
@@ -183,10 +161,6 @@ func TestPipeline_CommittedTreeKeepsStageTimes(t *testing.T) {
 	}
 }
 
-// A deploy-only app commits one line that leads with the "Deploy" kind word — so
-// it reads consistently with the deploy row of a build app's tree — names the app,
-// and carries its apply summary. The time shown is the deploy stage's own, not an
-// end-to-end wall clock.
 func TestPipeline_CommittedLineCarriesDeployWord(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
@@ -205,15 +179,12 @@ func TestPipeline_CommittedLineCarriesDeployWord(t *testing.T) {
 	}
 }
 
-// The live tree header carries the group's running total — the wall-clock span
-// across its stages — so the whole app's elapsed is visible at a glance, not only
-// the per-stage rows.
 func TestPipeline_LiveHeaderShowsGroupTotal(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
 	p := newPipe(&buf, "depot", true, clk)
 	p.Deploy()
-	p.Build("ui") // running from t=0
+	p.Build("ui")
 	clk.add(12 * time.Second)
 
 	header := p.lines('⠹')[0]
@@ -222,20 +193,19 @@ func TestPipeline_LiveHeaderShowsGroupTotal(t *testing.T) {
 	}
 }
 
-// A build app whose images were all supplied as overrides never builds, so only
-// the deploy stage exists. While the deploy is pending it keeps its header row
-// (the upcoming work shows), but once the deploy starts it collapses to a single
-// line and commits as one deploy line — never a one-child tree.
 func TestPipeline_OverrideOnlyDeployCollapses(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
-	p := newPipe(&buf, "shop", true, clk) // expand: has builds in config, all overridden this run
+	p := newPipe(&buf, "shop", true, clk)
 	d := p.Deploy()
 
 	if got := p.lines('⠼'); len(got) != 2 {
 		t.Fatalf("a pending deploy-only build app keeps its header row, got %q", got)
 	}
 	d.Start()
+	if got := p.lines('⠼'); len(got) != 1 {
+		t.Fatalf("a running lone deploy must collapse before completion, got %q", got)
+	}
 	clk.add(37 * time.Second)
 	d.Done(nil)
 	if got := p.lines('⠼'); len(got) != 1 {
@@ -250,8 +220,6 @@ func TestPipeline_OverrideOnlyDeployCollapses(t *testing.T) {
 	}
 }
 
-// A failed stage off a terminal is diagnosable: a build's lines already streamed
-// (each app/label/phase-prefixed), and Done adds a ✗ result line.
 func TestPipeline_FailureShowsCapturedOutput(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
@@ -264,15 +232,11 @@ func TestPipeline_FailureShowsCapturedOutput(t *testing.T) {
 	if !strings.Contains(out, "ERROR: it broke") {
 		t.Errorf("failure should stream the captured output, got %q", out)
 	}
-	// Each streamed line is app/label/phase-prefixed (with the stage's bracketed
-	// elapsed), so a failure names which app built what.
 	if !strings.Contains(out, "ns-system/img build [0.0s] │") {
 		t.Errorf("streamed lines should be app/label/phase-prefixed, got %q", out)
 	}
 }
 
-// Off a terminal, Recap returns the app's completion line and the group's total
-// wall-clock (the span across overlapping stages) for the slowest-first recap.
 func TestPipeline_RecapOffTerminal(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
@@ -299,30 +263,52 @@ func TestPipeline_RecapOffTerminal(t *testing.T) {
 	}
 }
 
-// On a terminal Recap is a no-op: the frozen stage trees already show per-app
-// timings in scrollback, so there is no separate recap to print.
 func TestPipeline_RecapSilentOnTerminal(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
 	p := newPipe(&buf, "shop", true, clk)
-	p.tty = true // pretend a terminal
+	p.tty = true
 	if _, _, ok := p.Recap(CommitInfo{}); ok {
 		t.Error("Recap should be a no-op on a terminal")
 	}
 }
 
-// On a terminal Stage is the io.Writer a command's output is wired to: the latest
-// non-empty line surfaces as the running row's tail, carriage-return updates
-// included. (Off a terminal the line streams instead — see streaming_test.go.)
 func TestStage_WriteTailsLatestLine(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
 	p := newPipe(&buf, "ns-system", true, clk)
-	p.tty = true // exercise the on-terminal tail path
+	p.tty = true
 	b := p.Build("img")
 	_, _ = b.Write([]byte("pulling base\rexporting layers"))
 
 	if row := p.lines('⠹')[1]; !strings.Contains(row, "exporting layers") {
 		t.Errorf("running build row should tail the latest output line, got %q", row)
+	}
+}
+
+func TestPipeline_OneLineOmitsTotalForSingleFinishedStage(t *testing.T) {
+	clk := &clock{t: time.Unix(0, 0)}
+	p := newPipe(&bytes.Buffer{}, "shop", true, clk)
+	p.Deploy()
+	build := p.Build("api")
+	clk.add(5 * time.Second)
+	build.Done(nil)
+	if got := p.oneLine(CommitInfo{}); strings.Count(got, "5.0s") != 1 {
+		t.Errorf("a single finished stage must show its elapsed time exactly once, got %q", got)
+	}
+}
+
+func TestGroupSpan_OverlappingBuilds(t *testing.T) {
+	clk := &clock{t: time.Unix(0, 0)}
+	p := newPipe(&bytes.Buffer{}, "shop", true, clk)
+	a := p.Build("api")
+	clk.add(2 * time.Second)
+	b := p.Build("web")
+	clk.add(5 * time.Second)
+	a.Done(nil)
+	clk.add(3 * time.Second)
+	b.Done(nil)
+	if got := groupSpan([]*Stage{a, b}, clk.now()); got != 10*time.Second {
+		t.Errorf("group total must measure wall-clock time, not sum overlapping stages: got %s, want 10s", got)
 	}
 }

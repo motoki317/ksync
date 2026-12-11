@@ -81,20 +81,7 @@ const helmLookupWrapper = helmWrapperStart + `	set -- "$@" --dry-run=server --ta
 // race. The choice of wrapper is made by which path kustomize is handed.
 const helmNoLookupWrapper = helmWrapperStart + helmWrapperEnd
 
-// setupHelm writes both helm wrappers — the default lookup wrapper and the
-// no-lookup wrapper (clientRender) — to a temp dir, points ksync's env at the
-// real helm, the context, and the discovered capabilities, and returns both
-// wrapper paths (plus a cleanup). The two wrappers share this env; which one a
-// chart is inflated with is decided per app by the path the renderer hands
-// kustomize. Each lives in its own subdir so both keep the basename "helm", so
-// kustomize's `helm version` probe and its log lines read naturally.
-//
-// Missing helm or an unreachable cluster is NOT a setup failure: a pure-kustomize
-// app never execs a wrapper, so it must render without either. Instead the
-// failure reason is stashed in KSYNC_HELM_UNAVAILABLE, and the wrapper surfaces it
-// only if kustomize actually inflates a chart — deferring the error to where it
-// matters, rather than gating every render on helm and cluster connectivity.
-// Returns an error only if the temp files cannot be written.
+// Defer missing Helm and discovery errors to the wrapper: pure kustomizations never run Helm.
 func setupHelm(kubeContext string) (lookupCommand, clientCommand string, cleanup func(), err error) {
 	dir, err := os.MkdirTemp("", "ksync-helm-")
 	if err != nil {
@@ -123,11 +110,6 @@ func setupHelm(kubeContext string) (lookupCommand, clientCommand string, cleanup
 	}
 
 	env := map[string]string{"KSYNC_KUBE_CONTEXT": kubeContext}
-	// Resolve helm and the cluster's capabilities, but defer any failure to chart
-	// inflation. Capabilities are discovered up front (once per command) so a
-	// version-gated chart template (a PDB behind a Capabilities.APIVersions.Has)
-	// resolves against the real cluster; on a discovery failure the wrappers refuse
-	// to render charts rather than rendering them with wrong (static) capabilities.
 	unavailable := ""
 	if helmPath, lookErr := exec.LookPath("helm"); lookErr != nil {
 		unavailable = "helm not found on PATH"
@@ -146,8 +128,7 @@ func setupHelm(kubeContext string) (lookupCommand, clientCommand string, cleanup
 			env["KSYNC_API_VERSIONS"] = apiVersionsFile
 		}
 	}
-	// Always set it (empty when available) so an inherited stale value can never
-	// make a wrapper wrongly refuse a chart.
+	// Clear any inherited failure when Helm and discovery succeed.
 	env["KSYNC_HELM_UNAVAILABLE"] = unavailable
 	for k, v := range env {
 		if err := os.Setenv(k, v); err != nil {
@@ -158,10 +139,6 @@ func setupHelm(kubeContext string) (lookupCommand, clientCommand string, cleanup
 	return lookupCommand, clientCommand, cleanup, nil
 }
 
-// renderOptions builds the renderer options for a command: live-cluster helm
-// lookups against cfg's context unless offline is set, plus the no-lookup
-// command an app with clientRender uses. cleanup removes the wrapper temp dir (a
-// no-op when offline, where every app renders with plain helm and no cluster).
 func renderOptions(kubeContext string, offline bool) (render.Options, func(), error) {
 	if offline {
 		return render.Options{}, func() {}, nil

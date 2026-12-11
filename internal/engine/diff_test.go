@@ -36,9 +36,6 @@ func secretWithData(ns, name string, data map[string]string) *unstructured.Unstr
 	}}
 }
 
-// reconciled builds a ReconciliationResult from aligned target/live pairs — the
-// shape sync.Reconcile produces, so diffResources can be exercised without a
-// cluster cache (a nil target is a prune candidate, a nil live a creation).
 func reconciled(pairs ...[2]*unstructured.Unstructured) sync.ReconciliationResult {
 	var r sync.ReconciliationResult
 	for _, p := range pairs {
@@ -52,18 +49,10 @@ func pair(target, live *unstructured.Unstructured) [2]*unstructured.Unstructured
 	return [2]*unstructured.Unstructured{target, live}
 }
 
-// clientDiffer is the in-process diff strategy with the diff-command's display
-// contract (stripLabel=true) — the only strategy diffResources can run without a
-// cluster, so every pure classification test uses it. The server-side strategy is
-// exercised live (it dry-runs against the apiserver).
 func clientDiffer() *differ {
 	return &differ{serverSide: false, stripLabel: true, log: logr.Discard()}
 }
 
-// diffResources is the read-only preview's core: each reconciled pair is
-// classified structurally — target-only is a creation, live-only a prune, both
-// present an update only when their content differs. Hooks and unchanged
-// resources never appear.
 func TestDiffResources_ClassifiesByReconciledPair(t *testing.T) {
 	create := pair(configMap("team-a", "new-cm"), nil)
 	update := pair(cmWithData("team-a", "settings", map[string]string{"k": "v2"}),
@@ -97,8 +86,6 @@ func TestDiffResources_ClassifiesByReconciledPair(t *testing.T) {
 	}
 }
 
-// Prune candidates show only when prune is enabled — `--prune=false` mirrors a
-// sync that would not delete them, so the preview must not either.
 func TestDiffResources_PruneDisabledHidesPruneCandidates(t *testing.T) {
 	got, err := diffResources(reconciled(pair(nil, configMap("team-a", "old-cm"))), false, clientDiffer())
 	if err != nil {
@@ -109,8 +96,6 @@ func TestDiffResources_PruneDisabledHidesPruneCandidates(t *testing.T) {
 	}
 }
 
-// A live resource annotated Prune=false is one sync's pruneObject skips, so the
-// diff must not report it as a prune even with prune enabled.
 func TestDiffResources_RespectsPruneFalseOption(t *testing.T) {
 	keep := configMap("team-a", "keep-me")
 	keep.SetAnnotations(map[string]string{"argocd.argoproj.io/sync-options": "Prune=false"})
@@ -123,8 +108,6 @@ func TestDiffResources_RespectsPruneFalseOption(t *testing.T) {
 	}
 }
 
-// A hook is applied by sync's hook machinery, not the normal resource pass, and a
-// lingering live hook Job from a prior run would otherwise mis-report as a prune.
 func TestDiffResources_ExcludesHooks(t *testing.T) {
 	liveHook := hookPod("team-a", "postsync-job", "Succeeded")
 	targetHook := pair(hookPod("team-a", "presync-job", "Succeeded"), nil)
@@ -137,15 +120,12 @@ func TestDiffResources_ExcludesHooks(t *testing.T) {
 	}
 }
 
-// Server-managed and ksync-bookkeeping fields (managedFields, status, the
-// tracking label) the rendered target never carries must not show as diffs.
-// Here only those fields differ, so the resource is reported as in sync.
 func TestDiffResources_StripsApplyNoise(t *testing.T) {
 	target := cmWithData("team-a", "settings", map[string]string{"k": "v"})
 	live := cmWithData("team-a", "settings", map[string]string{"k": "v"})
 	live.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl", Operation: "Apply"}})
 	live.SetResourceVersion("12345")
-	live.SetLabels(map[string]string{TrackingLabel: "settings"}) // live carries the tracking label, target does not
+	live.SetLabels(map[string]string{TrackingLabel: "settings"})
 	if err := unstructured.SetNestedMap(live.Object, map[string]any{"phase": "Active"}, "status"); err != nil {
 		t.Fatalf("set status: %v", err)
 	}
@@ -159,10 +139,8 @@ func TestDiffResources_StripsApplyNoise(t *testing.T) {
 	}
 }
 
-// Secret values must never reach the terminal: diff.Diff alone leaves base64
-// plaintext, so diffResources masks via HideSecretData before rendering.
 func TestDiffResources_MasksSecretValues(t *testing.T) {
-	secret := secretWithData("team-a", "creds", map[string]string{"password": "c3VwZXItc2VjcmV0"}) // base64("super-secret")
+	secret := secretWithData("team-a", "creds", map[string]string{"password": "c3VwZXItc2VjcmV0"})
 	got, err := diffResources(reconciled(pair(secret, nil)), true, clientDiffer())
 	if err != nil {
 		t.Fatalf("diffResources: %v", err)
@@ -178,14 +156,9 @@ func TestDiffResources_MasksSecretValues(t *testing.T) {
 	}
 }
 
-// A Secret whose value changed (same keys) must classify as an update, and the
-// rendered sides must stay masked yet differ. Classification runs on the unmasked
-// objects so it rests on the real data, not on HideSecretData's display masking;
-// the masked sides still differ here because HideSecretData gives distinct values
-// distinct-length masks, so the change shows without exposing the value.
 func TestDiffResources_SecretValueOnlyChangeIsUpdate(t *testing.T) {
-	before := secretWithData("team-a", "creds", map[string]string{"password": "b2xk"})        // base64("old")
-	after := secretWithData("team-a", "creds", map[string]string{"password": "bmV3LXZhbHVl"}) // base64("new-value")
+	before := secretWithData("team-a", "creds", map[string]string{"password": "b2xk"})
+	after := secretWithData("team-a", "creds", map[string]string{"password": "bmV3LXZhbHVl"})
 	got, err := diffResources(reconciled(pair(after, before)), true, clientDiffer())
 	if err != nil {
 		t.Fatalf("diffResources: %v", err)

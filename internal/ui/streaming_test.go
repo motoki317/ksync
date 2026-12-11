@@ -8,18 +8,12 @@ import (
 	"time"
 )
 
-// resetLiveTerm clears the process-wide console's inter-section bookkeeping so a
-// test that writes through it does not leave a stray leading blank for the next
-// test (other tests assert exact output through the same singleton).
 func resetLiveTerm() {
 	liveTerm.mu.Lock()
 	liveTerm.lastKind, liveTerm.lastBlank = sectionNone, false
 	liveTerm.mu.Unlock()
 }
 
-// Off a terminal a convergence retry Event streams as a committed line with the
-// deploy stream prefix, so a CI log shows what failed and that ksync is retrying
-// — the story a first-time reader needs when a sync is not converging.
 func TestStage_OffTerminalEventStreamsWithPrefix(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -37,15 +31,13 @@ func TestStage_OffTerminalEventStreamsWithPrefix(t *testing.T) {
 	}
 }
 
-// On a terminal the same Event commits a "<symbol> <app>  <text>" line above the
-// live block, so the failure and recovery survive in scrollback.
 func TestStage_TerminalEventCommitsSymbolAppText(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
 	clk := &clock{t: time.Unix(0, 0)}
 	var buf bytes.Buffer
 	p := newPipe(&buf, "shop", false, clk)
-	p.tty = true // force the terminal branch; with no block active, the commit just writes the line
+	p.tty = true
 	d := p.Deploy()
 	d.Start()
 	d.Event("⚠", "apply failed (attempt 1, retrying in 1s): reason")
@@ -55,9 +47,6 @@ func TestStage_TerminalEventCommitsSymbolAppText(t *testing.T) {
 	}
 }
 
-// SetTailQuiet updates only the transient row: unlike SetTail it must not stream
-// off a terminal, or the per-attempt retry countdown would emit a line every tick
-// and drown the CI log.
 func TestStage_SetTailQuietDoesNotStreamOffTerminal(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -71,17 +60,12 @@ func TestStage_SetTailQuietDoesNotStreamOffTerminal(t *testing.T) {
 	if strings.Contains(buf.String(), "retrying after apply failure") {
 		t.Errorf("SetTailQuiet must not stream off a terminal, got:\n%s", buf.String())
 	}
-	// Contrast: SetTail does stream a changed tail off a terminal.
 	d.SetTail("waiting for health  1 not ready")
 	if !strings.Contains(buf.String(), "waiting for health  1 not ready") {
 		t.Errorf("SetTail should still stream off a terminal, got:\n%s", buf.String())
 	}
 }
 
-// Off a terminal a build stage streams each complete line of its output live,
-// prefixed with the app, label, and phase word, then a result line on Done — the
-// buildx model, so a long build's progress shows in a pipe or CI log without any
-// synthetic heartbeat.
 func TestStage_OffTerminalStreamsBuildLines(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -105,9 +89,6 @@ func TestStage_OffTerminalStreamsBuildLines(t *testing.T) {
 	}
 }
 
-// Each streamed line carries the stage's running elapsed (buildx's per-line
-// "#12 45.3s text"), so the elapsed climbs as the build runs — a reader sees how
-// long a stage has been going at a glance without a heartbeat reprint.
 func TestStage_OffTerminalPrefixesRunningElapsed(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -131,8 +112,6 @@ func TestStage_OffTerminalPrefixesRunningElapsed(t *testing.T) {
 	}
 }
 
-// A trailing line with no newline is flushed when the stage finishes, so the last
-// line of a build's output is never lost.
 func TestStage_OffTerminalFlushesPartialLineOnDone(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -147,9 +126,6 @@ func TestStage_OffTerminalFlushesPartialLineOnDone(t *testing.T) {
 	}
 }
 
-// streamClean strips ANSI and resolves carriage-return redraws to the line's
-// final visible text, preserving inner spacing. The CRLF case is the one that
-// regressed before (ansiPattern ate the "\r" so the redraw-slice was dead code).
 func TestStreamClean(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"plain keeps inner spacing", "#5 [2/4] RUN echo  hi", "#5 [2/4] RUN echo  hi"},
@@ -160,9 +136,6 @@ func TestStreamClean(t *testing.T) {
 		{"ANSI color stripped", "\x1b[32mok\x1b[0m", "ok"},
 		{"trailing spaces trimmed", "done   ", "done"},
 		{"empty", "", ""},
-		// A line cleared with spaces after a "\r" keeps its last visible frame
-		// rather than blanking — benign and out of scope (true clear semantics need
-		// terminal emulation); plain build output (--progress=plain) never emits it.
 		{"space-cleared keeps last frame", "progress\r   ", "progress"},
 	} {
 		if got := streamClean(tc.in); got != tc.want {
@@ -171,9 +144,6 @@ func TestStreamClean(t *testing.T) {
 	}
 }
 
-// A carriage-return redraw within one line streams only the final text the line
-// settled on, not the overwritten prefix — so a "\r"-updated progress line reads
-// cleanly off a terminal instead of concatenating every redraw frame.
 func TestStage_OffTerminalCollapsesCarriageReturnRedraw(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -193,9 +163,6 @@ func TestStage_OffTerminalCollapsesCarriageReturnRedraw(t *testing.T) {
 	}
 }
 
-// A build failure off a terminal shows the streamed lines and a ✗ result, but no
-// re-dumped "output" block — the lines already streamed, so re-dumping would
-// double them.
 func TestStage_OffTerminalBuildFailureNoReDump(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -221,10 +188,6 @@ func TestStage_OffTerminalBuildFailureNoReDump(t *testing.T) {
 	}
 }
 
-// An import stage off a terminal does not stream its lines (build.Loader coalesces
-// a load and tees one command to every waiting app, so per-stage streaming would
-// duplicate each line). On success it prints only a result line; on failure it
-// dumps the captured output so the break is diagnosable.
 func TestStage_OffTerminalImportNoStreamDumpsOnFailure(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -257,9 +220,6 @@ func TestStage_OffTerminalImportNoStreamDumpsOnFailure(t *testing.T) {
 	}
 }
 
-// Off a terminal the deploy stage streams a health-gate line only when the status
-// changes — never a timed reprint of the same not-ready set — and prints no result
-// line of its own on Done (the committed deploy line is its result).
 func TestStage_OffTerminalDeployStreamsOnChangeOnly(t *testing.T) {
 	t.Cleanup(resetLiveTerm)
 	resetLiveTerm()
@@ -269,8 +229,8 @@ func TestStage_OffTerminalDeployStreamsOnChangeOnly(t *testing.T) {
 	d := p.Deploy()
 	d.Start()
 	d.SetTail("waiting for health 2 not ready: a, b")
-	d.SetTail("waiting for health 2 not ready: a, b") // unchanged: no second line
-	d.SetTail("waiting for health 1 not ready: a")    // changed: streams
+	d.SetTail("waiting for health 2 not ready: a, b")
+	d.SetTail("waiting for health 1 not ready: a")
 	clk.add(11 * time.Second)
 	d.Done(nil)
 

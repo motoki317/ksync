@@ -105,7 +105,7 @@ func TestDiffImages(t *testing.T) {
 				t.Errorf("supplied = %+v, want %+v", supplied, tt.wantSupplied)
 			}
 			if !slices.Equal(repos, tt.wantRepos) {
-				t.Errorf("build repos = %v, want %v", repos, tt.wantRepos)
+				t.Errorf("only referenced builds can need carry-forward: got %v, want %v", repos, tt.wantRepos)
 			}
 			if len(carried) != 0 {
 				t.Errorf("carried repos without owner tags = %v, want none", carried)
@@ -169,11 +169,8 @@ func TestDiffImages_SelectedOwnerDrift(t *testing.T) {
 	}
 }
 
-func plainColors() ui.Colors { return ui.NewColors(io.Discard) } // io.Discard is not a TTY → no escapes
+func plainColors() ui.Colors { return ui.NewColors(io.Discard) }
 
-// formatDiff lays out a per-app section for each app with changes (resource
-// headers plus colorized hunks and a carried-forward note), names the in-sync
-// apps once, and closes with a count.
 func TestFormatDiff_SectionsAndSummary(t *testing.T) {
 	results := []appDiff{
 		{
@@ -186,7 +183,7 @@ func TestFormatDiff_SectionsAndSummary(t *testing.T) {
 			},
 			carried: []string{"example.com/team-a/api-b"},
 		},
-		{app: config.App{Name: "db"}}, // in sync
+		{app: config.App{Name: "db"}},
 	}
 	got := formatDiff(plainColors(), results)
 
@@ -206,8 +203,6 @@ func TestFormatDiff_SectionsAndSummary(t *testing.T) {
 	}
 }
 
-// With no changes anywhere, the output is a single reassuring line — not an empty
-// string or a zero summary.
 func TestFormatDiff_NoChanges(t *testing.T) {
 	got := formatDiff(plainColors(), []appDiff{{app: config.App{Name: "api-b"}}, {app: config.App{Name: "db"}}})
 	if !strings.Contains(got, "No changes") {
@@ -218,8 +213,6 @@ func TestFormatDiff_NoChanges(t *testing.T) {
 	}
 }
 
-// A build image with no live dev tag (carry-forward fell open) shows at its
-// source ref, so the section warns the displayed tag is not what a sync deploys.
 func TestFormatDiff_NotesBuildImageShownAtSourceRef(t *testing.T) {
 	got := formatDiff(plainColors(), []appDiff{{
 		app: config.App{Name: "api-b"},
@@ -234,14 +227,10 @@ func TestFormatDiff_NotesBuildImageShownAtSourceRef(t *testing.T) {
 	}
 }
 
-// A fail-open build app with no resource hunks (live already at the source ref)
-// is still not "in sync": a sync rebuilds it to a fresh ksync tag the diff cannot
-// predict. Its section and note must print, and it must not be named in sync nor
-// trigger the global "No changes" line.
 func TestFormatDiff_FailOpenBuildAppIsNotInSync(t *testing.T) {
 	got := formatDiff(plainColors(), []appDiff{
-		{app: config.App{Name: "api-b"}, atSrcRef: []string{"example.com/team-a/api-b"}}, // no diffs
-		{app: config.App{Name: "db"}}, // genuinely in sync
+		{app: config.App{Name: "api-b"}, atSrcRef: []string{"example.com/team-a/api-b"}},
+		{app: config.App{Name: "db"}},
 	})
 	if strings.Contains(got, "No changes") {
 		t.Errorf("a fail-open build app must suppress the global no-changes line: %q", got)
@@ -257,7 +246,6 @@ func TestFormatDiff_FailOpenBuildAppIsNotInSync(t *testing.T) {
 	}
 }
 
-// A prune candidate renders as an all-removed block under a delete header.
 func TestResourceDiffBlock_Prune(t *testing.T) {
 	got := resourceDiffBlock(plainColors(), engine.ResourceDiff{
 		Kind: "Service", Namespace: "team-a", Name: "old", Type: engine.DiffPrune,

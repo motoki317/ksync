@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -8,9 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// The diagnostics block lists each unhealthy resource with its events, then each
-// related pod with its container state, warning events, and the one chosen log
-// tail under its label.
 func TestFormatDiagnostics(t *testing.T) {
 	resources := []resourceDiag{{
 		status: ResourceStatus{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api", Status: "Progressing", Message: "deadline exceeded"},
@@ -43,9 +41,6 @@ func TestFormatDiagnostics(t *testing.T) {
 	}
 }
 
-// An intermediate controller (a ReplicaSet that cannot create its pods) is shown
-// with only its identity and its warning events — it has no health verdict of its
-// own, so its line carries no "Status — message", just "group/Kind/ns/name".
 func TestFormatDiagnostics_ControllerEntry(t *testing.T) {
 	resources := []resourceDiag{
 		{status: ResourceStatus{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api", Status: "Progressing", Message: "waiting for rollout"}},
@@ -66,7 +61,6 @@ func TestFormatDiagnostics_ControllerEntry(t *testing.T) {
 	}
 }
 
-// A pod with no captured logs shows no "logs:" header — the dump stays scannable.
 func TestFormatDiagnostics_OmitsEmptyLogs(t *testing.T) {
 	pods := []podDiag{{namespace: "team-a", name: "worker-0", phase: "Pending", containers: []string{"worker: Waiting (ImagePullBackOff)"}}}
 	got := strings.Join(formatDiagnostics(nil, pods, 0, 0), "\n")
@@ -78,8 +72,6 @@ func TestFormatDiagnostics_OmitsEmptyLogs(t *testing.T) {
 	}
 }
 
-// Identical replica failures collapse to one representative carrying a count, so
-// three CrashLooping replicas show one log tail, not three.
 func TestFormatDiagnostics_CollapsesIdenticalPods(t *testing.T) {
 	pods := []podDiag{{
 		namespace:  "shop",
@@ -97,9 +89,6 @@ func TestFormatDiagnostics_CollapsesIdenticalPods(t *testing.T) {
 	}
 }
 
-// When more distinct failure modes exist than the per-run pod cap, the dump notes
-// the omitted count rather than silently implying it showed everything; likewise
-// when the pod scan was bounded, it names how many related pods went uninspected.
 func TestFormatDiagnostics_NotesOmittedAndUninspected(t *testing.T) {
 	pods := []podDiag{{namespace: "shop", name: "api-1", phase: "Running", containers: []string{"app: Running (not ready, restarts 0)"}}}
 	got := strings.Join(formatDiagnostics(nil, pods, 3, 0), "\n")
@@ -116,21 +105,19 @@ func TestFormatDiagnostics_NotesOmittedAndUninspected(t *testing.T) {
 	}
 }
 
-// dedupePods groups pods whose only difference is the pod name, restart count, or
-// event repeat count — a Deployment's replicas — but keeps genuinely different
-// failures (a different exit reason) apart.
 func TestDedupePods(t *testing.T) {
-	mk := func(name, state, ev string) podDiag {
-		return podDiag{namespace: "ns", name: name, containers: []string{state}, events: []string{ev}}
+	mk := func(name, state string, restarts int, ev string) podDiag {
+		worker := fmt.Sprintf("worker: Running (not ready, restarts %d)", restarts)
+		return podDiag{namespace: "ns", name: name, containers: []string{state, worker}, events: []string{ev}}
 	}
 	pods := []podDiag{
-		mk("api-1", "app: Terminated (Error, exit 1)", "Warning BackOff: restarting api-1 (x3)"),
-		mk("api-2", "app: Terminated (Error, exit 1)", "Warning BackOff: restarting api-2 (x5)"),
-		mk("api-3", "app: Terminated (OOMKilled, exit 137)", "Warning BackOff: restarting api-3 (x2)"),
+		mk("api-1", "app: Terminated (Error, exit 1)", 2, "Warning BackOff: restarting api-1 (x3)"),
+		mk("api-2", "app: Terminated (Error, exit 1)", 7, "Warning BackOff: restarting api-2 (x5)"),
+		mk("api-3", "app: Terminated (OOMKilled, exit 137)", 2, "Warning BackOff: restarting api-3 (x2)"),
 	}
 	got := dedupePods(pods)
 	if len(got) != 2 {
-		t.Fatalf("want 2 distinct groups (exit 1 vs OOMKilled), got %d:\n%+v", len(got), got)
+		t.Fatalf("restart count must not split a pod failure: want 2 distinct groups (exit 1 vs OOMKilled), got %d:\n%+v", len(got), got)
 	}
 	if got[0].dupes != 1 {
 		t.Errorf("the two exit-1 replicas should collapse to one with dupes=1, got dupes=%d", got[0].dupes)
@@ -138,11 +125,12 @@ func TestDedupePods(t *testing.T) {
 	if got[1].dupes != 0 {
 		t.Errorf("the OOMKilled pod is distinct, want dupes=0, got %d", got[1].dupes)
 	}
+	pods[2].containers[0] = "app: Terminated (Error, exit 2)"
+	if got := dedupePods(pods); len(got) != 2 || got[0].dupes != 1 {
+		t.Errorf("exit code must distinguish pod failures: got %+v", got)
+	}
 }
 
-// displayEvents drops Normal events (Scheduled, Pulled, Started — noise) and the
-// redundant BackOff warning (the container state already shows the back-off),
-// keeping only the actionable warnings.
 func TestDisplayEvents_WarningsOnly(t *testing.T) {
 	evs := []eventInfo{
 		{warning: false, reason: "Scheduled", message: "assigned to node", count: 1, at: at(1)},
@@ -161,9 +149,6 @@ func TestDisplayEvents_WarningsOnly(t *testing.T) {
 	}
 }
 
-// With no warnings, the single latest event surfaces only when nothing else
-// carries the signal (no container state, no logs) — a pod stuck with only a
-// Normal event still says something; one that already shows its state stays terse.
 func TestDisplayEvents_NormalFallback(t *testing.T) {
 	evs := []eventInfo{{warning: false, reason: "Pulling", message: "pulling image", count: 1, at: at(1)}}
 	if got := displayEvents(evs, false); len(got) != 1 || !strings.Contains(got[0], "Pulling") {
@@ -174,8 +159,6 @@ func TestDisplayEvents_NormalFallback(t *testing.T) {
 	}
 }
 
-// An ImagePullBackOff fires three same-reason events restating each other;
-// dedupeEvents keeps only the most informative one.
 func TestDedupeEvents_KeepsMostInformativePerReason(t *testing.T) {
 	evs := []eventInfo{
 		{warning: true, reason: "Failed", message: "Error: ImagePullBackOff", count: 2, at: at(1)},
@@ -191,9 +174,6 @@ func TestDedupeEvents_KeepsMostInformativePerReason(t *testing.T) {
 	}
 }
 
-// containerState renders the reason that explains a stuck pod, and for a
-// CrashLoopBackOff appends the last-termination cause — the real exit code or
-// OOMKilled lives there, not in the bland "CrashLoopBackOff".
 func TestContainerState(t *testing.T) {
 	cases := []struct {
 		name string
@@ -218,8 +198,6 @@ func TestContainerState(t *testing.T) {
 	}
 }
 
-// TimeoutError names every resource still not healthy, so the message alone
-// (before any diagnostic dump) tells the developer what the sync waited on.
 func TestTimeoutError_NamesPending(t *testing.T) {
 	err := &TimeoutError{App: "shop", Pending: []ResourceStatus{
 		{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api", Status: "Progressing"},

@@ -12,12 +12,6 @@ import (
 	"github.com/motoki317/ksync/internal/ui"
 )
 
-// excludedNeedsNote warns when a targeted sync (explicit app names) omits apps
-// the selected ones declare in needs: those dependencies are not synced here and
-// are assumed already deployed. runByNeeds skips an out-of-set need rather than
-// waiting on it, so without this note a missing dependency surfaces only as a
-// downstream failure. Empty for an untargeted run (no names) or when nothing is
-// excluded.
 func excludedNeedsNote(selected []config.App, names []string) string {
 	if len(names) == 0 {
 		return ""
@@ -42,7 +36,6 @@ func excludedNeedsNote(selected []config.App, names []string) string {
 	return fmt.Sprintf("note: not syncing dependencies %s (not selected); assuming they are already deployed", strings.Join(missing, ", "))
 }
 
-// appNames returns the apps' names in order, for scope and confirmation lines.
 func appNames(apps []config.App) []string {
 	names := make([]string, len(apps))
 	for i, a := range apps {
@@ -91,10 +84,6 @@ func printSummary(w io.Writer, c ui.Colors, app string, results engine.Outcome, 
 	ui.WriteLine(ui.SectionPipeline, w, summaryBlock(c, app, results, degraded, took, nameW))
 }
 
-// applyParts renders the dim apply summary ("21 applied, 2 pruned, …") and the
-// health symbol (✓ applied & healthy · ⚠ applied but a resource is degraded · ✗ a
-// sync task failed) shared by the committed deploy row (ui.CommitInfo), the
-// deploy-only line, and `ksync destroy`.
 func applyParts(c ui.Colors, s loop.SyncStats) (summary, symbol string) {
 	parts := []string{fmt.Sprintf("%d applied", s.Applied)}
 	if s.Pruned > 0 {
@@ -116,18 +105,11 @@ func applyParts(c ui.Colors, s loop.SyncStats) (summary, symbol string) {
 	return c.Dim(strings.Join(parts, ", ")), symbol
 }
 
-// appSyncLine renders one app's completed-sync status line via the shared
-// ui.DeployLine layout — used by `ksync destroy`, which has no pipeline. It passes
-// no kind word: destroy is not a deploy, and its 🚢 icon and summary already say
-// what happened. took, when > 0, is appended; a zero duration omits it.
 func appSyncLine(c ui.Colors, app string, s loop.SyncStats, took time.Duration, nameW int) string {
 	summary, symbol := applyParts(c, s)
 	return ui.DeployLine(c, app, "", summary, symbol, took, nameW)
 }
 
-// nameColWidth is the app-name column width for the streamed per-app summary
-// lines: the run's widest name, so they align — or 0 for a single-app run, which
-// needs no padding (and reads cleanest left-tight).
 func nameColWidth(apps []config.App) int {
 	if len(apps) <= 1 {
 		return 0
@@ -141,11 +123,6 @@ func nameColWidth(apps []config.App) int {
 	return w
 }
 
-// printPlan opens a whole-stack sync with a titled overview: how many apps, the
-// target context, and the app names — so the developer sees the scope before the
-// per-app lines start streaming. It emits only the block's own lines; the console
-// sets it apart from the surrounding sections (the log above, the pipelines below)
-// by the Plan section kind.
 func printPlan(w io.Writer, c ui.Colors, apps []config.App, kubeContext string) {
 	names := appNames(apps)
 	var b strings.Builder
@@ -155,11 +132,6 @@ func printPlan(w io.Writer, c ui.Colors, apps []config.App, kubeContext string) 
 	ui.WriteLine(ui.SectionPlan, w, b.String())
 }
 
-// summaryLines renders the titled run-summary block (vitest-style right-aligned
-// labels): apps synced, any failed/degraded apps, and the elapsed time. It is
-// both the live footer (final=false → "k/N synced", refreshed each tick) and
-// the committed close (final=true → "N synced", with degraded apps named).
-// Returns the block's lines without trailing newlines.
 func summaryLines(c ui.Colors, total, synced int, agg loop.SyncStats, degradedApps []string, elapsed time.Duration, final bool) []string {
 	type row struct{ label, value string }
 	appsVal := fmt.Sprintf("%d/%d synced", synced, total)
@@ -172,8 +144,7 @@ func summaryLines(c ui.Colors, total, synced int, agg loop.SyncStats, degradedAp
 	}
 	if agg.Degraded > 0 {
 		v := c.Yellow(fmt.Sprintf("%d degraded", agg.Degraded))
-		// Name the degraded apps only in the committed block — the live footer
-		// stays short so a long list cannot wrap and break the pinned block.
+		// A long list of names can wrap and break the pinned footer.
 		if final && len(degradedApps) > 0 {
 			v += c.Dim("  " + strings.Join(degradedApps, ", "))
 		}
@@ -187,30 +158,18 @@ func summaryLines(c ui.Colors, total, synced int, agg loop.SyncStats, degradedAp
 			width = len(ln.label)
 		}
 	}
-	// No leading blank: the console sets the Summary apart from the section above
-	// it — the live footer is spaced from the items by the block's own separator
-	// (drawBlock), the committed block by its Summary section kind.
 	lines := []string{c.Bold("Summary")}
 	for _, ln := range rows {
-		// Right-align the label (padding added before color-wrapping, so the
-		// columns line up regardless of escape codes), value after a 2-space gap.
+		// Pad before adding color: ANSI escapes have no display width.
 		lines = append(lines, fmt.Sprintf("  %s  %s", c.Dim(fmt.Sprintf("%*s", width, ln.label)), ln.value))
 	}
 	return lines
 }
 
-// printSummaryBlock commits the final summary block to scrollback as the Summary
-// section, so the console sets it one blank line apart from the pipelines above
-// and the watching-for-changes log below.
 func printSummaryBlock(w io.Writer, lines []string) {
 	ui.WriteLine(ui.SectionSummary, w, strings.Join(lines, "\n")+"\n")
 }
 
-// printTimings commits the slowest-first per-app timing recap after the Summary —
-// the "which app/image took how long" breakdown a CI reader wants. The entries are
-// captured only off a terminal (Recap is a no-op on one), so on a terminal this is
-// empty and prints nothing. Its own section means the console sets it one blank
-// apart from the Summary above and the watching-for-changes log below.
 func printTimings(w io.Writer, c ui.Colors, entries []timingEntry) {
 	if len(entries) == 0 {
 		return

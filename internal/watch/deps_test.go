@@ -71,8 +71,6 @@ func TestDependencyRoots_ResourceRefsEscapingRootAreFollowedTransitively(t *test
 }
 
 func TestDependencyRoots_NestedKustomizationInsideRootCanEscape(t *testing.T) {
-	// A subdirectory of the app is not itself a dependency, but its
-	// kustomization may reference paths outside the app dir.
 	tmp := t.TempDir()
 	write(t, tmp, "app/kustomization.yaml", "resources:\n  - sub\n")
 	write(t, tmp, "app/sub/kustomization.yaml", `
@@ -87,7 +85,7 @@ helmCharts:
 		t.Fatalf("DependencyRoots: %v", err)
 	}
 	if want := []string{filepath.Join(tmp, "charts")}; !reflect.DeepEqual(got, want) {
-		t.Errorf("DependencyRoots = %v, want %v", got, want)
+		t.Errorf("nested kustomization must contribute the outside chart directory, not the inside directory: got %v, want %v", got, want)
 	}
 }
 
@@ -117,7 +115,6 @@ func TestDependencyRoots_CyclicReferencesTerminate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DependencyRoots: %v", err)
 	}
-	// The app's own dir is never a dependency of itself.
 	if want := []string{filepath.Join(tmp, "b")}; !reflect.DeepEqual(got, want) {
 		t.Errorf("DependencyRoots = %v, want %v", got, want)
 	}
@@ -143,6 +140,15 @@ helmCharts:
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("DependencyRoots = %v, want %v", got, want)
+	}
+}
+
+func TestDependencyRoots_MissingOutsideResourceIsStillARoot(t *testing.T) {
+	tmp := t.TempDir()
+	write(t, tmp, "app/kustomization.yaml", "resources: [../absent.yaml]\n")
+	got, err := DependencyRoots(filepath.Join(tmp, "app"))
+	if err != nil || !reflect.DeepEqual(got, []string{filepath.Join(tmp, "absent.yaml")}) {
+		t.Fatalf("missing outside resource must remain a watch root: got %v, %v", got, err)
 	}
 }
 

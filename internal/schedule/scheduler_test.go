@@ -6,10 +6,18 @@ import (
 	"time"
 )
 
-// t0 is an arbitrary fixed instant; the scheduler only ever compares times.
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func at(d time.Duration) time.Time { return t0.Add(d) }
+
+func TestScheduler_RetryDelayHardCeiling(t *testing.T) {
+	for _, max := range []time.Duration{0, 48 * time.Hour} {
+		s := New(Options{RetryBase: 16 * time.Hour, RetryMax: max}, nil)
+		if got := s.retryDelay(2); got != 24*time.Hour {
+			t.Errorf("retry delay must not exceed the 24-hour hard ceiling: RetryMax=%v, got %v", max, got)
+		}
+	}
+}
 
 func TestScheduler_Running(t *testing.T) {
 	s := New(Options{}, []App{{Name: "api-b"}})
@@ -36,7 +44,6 @@ func TestScheduler_Running(t *testing.T) {
 
 func TestScheduler_DebouncesBurstsIntoOneRun(t *testing.T) {
 	s := New(Options{Debounce: 100 * time.Millisecond}, []App{{Name: "api-b"}})
-	// A burst of file events; each one slides the deadline.
 	s.MarkDirty("api-b", at(0))
 	s.MarkDirty("api-b", at(50*time.Millisecond))
 	s.MarkDirty("api-b", at(80*time.Millisecond))
@@ -47,7 +54,6 @@ func TestScheduler_DebouncesBurstsIntoOneRun(t *testing.T) {
 	if got := s.StartDue(at(180 * time.Millisecond)); !reflect.DeepEqual(got, []string{"api-b"}) {
 		t.Errorf("StartDue after quiet period = %v, want [api-b]", got)
 	}
-	// The burst coalesced into exactly one run.
 	if got := s.StartDue(at(time.Second)); len(got) != 0 {
 		t.Errorf("StartDue again = %v, want none (already running)", got)
 	}
@@ -59,8 +65,6 @@ func TestScheduler_SerializesRunsPerApp(t *testing.T) {
 	if got := s.StartDue(at(0)); len(got) != 1 {
 		t.Fatalf("StartDue = %v, want [api-b]", got)
 	}
-	// Changes arriving mid-run coalesce into one follow-up run, started only
-	// after the current run finishes.
 	s.MarkDirty("api-b", at(10*time.Millisecond))
 	s.MarkDirty("api-b", at(20*time.Millisecond))
 	if got := s.StartDue(at(time.Second)); len(got) != 0 {
@@ -130,7 +134,7 @@ func TestScheduler_FailedDependencyKeepsGatingUntilItSucceeds(t *testing.T) {
 	if got := s.StartDue(at(0)); !reflect.DeepEqual(got, []string{"db"}) {
 		t.Fatalf("StartDue = %v, want [db]", got)
 	}
-	s.Finish("db", false, at(100*time.Millisecond)) // db failed; retry pending
+	s.Finish("db", false, at(100*time.Millisecond))
 	if got := s.StartDue(at(200 * time.Millisecond)); len(got) != 0 {
 		t.Errorf("StartDue = %v, want none (api-b still gated, db backoff not elapsed)", got)
 	}
@@ -148,7 +152,7 @@ func TestScheduler_FailuresRetryWithExponentialBackoff(t *testing.T) {
 	s.MarkDirty("api-b", at(0))
 	s.StartDue(at(0))
 
-	s.Finish("api-b", false, at(0)) // 1st failure: retry after 1s
+	s.Finish("api-b", false, at(0))
 	if got := s.StartDue(at(900 * time.Millisecond)); len(got) != 0 {
 		t.Errorf("StartDue before backoff = %v, want none", got)
 	}
@@ -156,7 +160,7 @@ func TestScheduler_FailuresRetryWithExponentialBackoff(t *testing.T) {
 		t.Fatalf("StartDue at backoff = %v, want retry", got)
 	}
 
-	s.Finish("api-b", false, at(time.Second)) // 2nd failure: retry after 2s
+	s.Finish("api-b", false, at(time.Second))
 	if got := s.StartDue(at(2500 * time.Millisecond)); len(got) != 0 {
 		t.Errorf("StartDue before doubled backoff = %v, want none", got)
 	}
@@ -164,7 +168,7 @@ func TestScheduler_FailuresRetryWithExponentialBackoff(t *testing.T) {
 		t.Fatalf("StartDue at doubled backoff = %v, want retry", got)
 	}
 
-	s.Finish("api-b", false, at(3*time.Second)) // 3rd failure: 4s capped to 3s
+	s.Finish("api-b", false, at(3*time.Second))
 	if got := s.StartDue(at(5900 * time.Millisecond)); len(got) != 0 {
 		t.Errorf("StartDue before capped backoff = %v, want none", got)
 	}
@@ -178,16 +182,13 @@ func TestScheduler_FinishReportsRetryStateOnFailure(t *testing.T) {
 	s.MarkDirty("api-b", at(0))
 	s.StartDue(at(0))
 
-	// First failure: attempt 1, retry after the base delay.
 	if attempts, retryIn := s.Finish("api-b", false, at(0)); attempts != 1 || retryIn != time.Second {
 		t.Errorf("Finish(fail) = (%d, %v), want (1, 1s)", attempts, retryIn)
 	}
-	// Re-run at the backoff, then a second failure: attempt 2, delay doubled.
 	s.StartDue(at(time.Second))
 	if attempts, retryIn := s.Finish("api-b", false, at(time.Second)); attempts != 2 || retryIn != 2*time.Second {
 		t.Errorf("Finish(fail again) = (%d, %v), want (2, 2s)", attempts, retryIn)
 	}
-	// A success reports no pending retry.
 	s.StartDue(at(3 * time.Second))
 	if attempts, retryIn := s.Finish("api-b", true, at(3*time.Second)); attempts != 0 || retryIn != 0 {
 		t.Errorf("Finish(ok) = (%d, %v), want (0, 0)", attempts, retryIn)
@@ -198,16 +199,13 @@ func TestScheduler_NewChangeResetsBackoff(t *testing.T) {
 	s := New(Options{Debounce: 100 * time.Millisecond, RetryBase: 10 * time.Second}, []App{{Name: "api-b"}})
 	s.MarkDirty("api-b", at(0))
 	s.StartDue(at(100 * time.Millisecond))
-	s.Finish("api-b", false, at(200*time.Millisecond)) // retry would wait 10s
+	s.Finish("api-b", false, at(200*time.Millisecond))
 
-	// The user edits the file again (plausibly fixing the failure): the
-	// debounce deadline replaces the long backoff and attempts start over.
 	s.MarkDirty("api-b", at(300*time.Millisecond))
 	if got := s.StartDue(at(400 * time.Millisecond)); len(got) != 1 {
 		t.Fatalf("StartDue after fresh edit = %v, want immediate re-run (not backoff)", got)
 	}
 	s.Finish("api-b", false, at(500*time.Millisecond))
-	// Backoff restarts from the base, not from the previous attempt count.
 	if got := s.StartDue(at(10500*time.Millisecond + 100*time.Millisecond)); len(got) != 1 {
 		t.Errorf("StartDue after base backoff = %v, want retry", got)
 	}
@@ -221,25 +219,20 @@ func TestScheduler_ExternalBlockGatesStartUntilCleared(t *testing.T) {
 	if got := s.StartDue(at(0)); len(got) != 0 {
 		t.Fatalf("StartDue while externally blocked = %v, want none (image still building)", got)
 	}
-	// The deadline of an externally-blocked app must not drive the timer — its
-	// unblocking is an event (the build finishing), not the clock.
 	if _, ok := s.NextDeadline(); ok {
 		t.Error("NextDeadline reported an externally-blocked app, which would spin the loop")
 	}
-	building = false // the build finished
+	building = false
 	if got := s.StartDue(at(0)); !reflect.DeepEqual(got, []string{"api-b"}) {
 		t.Errorf("StartDue after the gate cleared = %v, want [api-b]", got)
 	}
 }
 
-// A needs-blocked dependent's deadline is already in the past while its
-// dependency runs; NextDeadline must not report it, or the loop hot-spins until
-// the dependency finishes. It surfaces only once the dependency is clean.
 func TestScheduler_NextDeadlineSkipsBlockedApps(t *testing.T) {
 	s := New(Options{}, []App{{Name: "db"}, {Name: "api-b", Needs: []string{"db"}}})
 	s.MarkDirty("db", at(0))
 	s.MarkDirty("api-b", at(0))
-	s.StartDue(at(0)) // db starts; api-b is blocked, still dirty, deadline in the past
+	s.StartDue(at(0))
 	if _, ok := s.NextDeadline(); ok {
 		t.Error("NextDeadline reported a needs-blocked app's past deadline (busy-loop)")
 	}

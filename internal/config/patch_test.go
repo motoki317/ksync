@@ -36,8 +36,6 @@ apps:
 	}
 }
 
-// value: null is valid for replace/add/test, so the validator must accept a
-// present-but-null value (distinct from a missing one).
 func TestParse_PatchValueNull(t *testing.T) {
 	yml := `
 allowedContexts: [docker-desktop]
@@ -58,7 +56,7 @@ apps:
 func TestParse_InvalidPatches(t *testing.T) {
 	cases := []struct {
 		name  string
-		patch string // the YAML under patches:
+		patch string
 		want  string
 	}{
 		{

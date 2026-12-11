@@ -13,6 +13,12 @@ import (
 	"github.com/motoki317/ksync/internal/ui"
 )
 
+func destroyOrder(apps []config.App) []config.App {
+	apps = config.SortByNeeds(apps)
+	slices.Reverse(apps)
+	return apps
+}
+
 func runDestroy(path, kctx *string, yes *bool, timeout *time.Duration, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -29,11 +35,7 @@ func runDestroy(path, kctx *string, yes *bool, timeout *time.Duration, names, pr
 	if !*yes {
 		return fmt.Errorf("destroy deletes every tracked resource of: %s on context %s — re-run with --yes to confirm", strings.Join(appNames(apps), ", "), kubeContext)
 	}
-	// Echo the scope so the user can see which apps and cluster the delete affects.
 	fmt.Fprintf(os.Stderr, "destroying %d app(s) on context %s: %s\n", len(apps), kubeContext, strings.Join(appNames(apps), ", "))
-	// Dependents go down before their dependencies.
-	apps = config.SortByNeeds(apps)
-	slices.Reverse(apps)
 
 	ctx, stop := signalContext()
 	defer stop()
@@ -60,15 +62,9 @@ func runDestroy(path, kctx *string, yes *bool, timeout *time.Duration, names, pr
 // so the destroy flow is testable without a live cluster.
 type destroySyncFunc func(ctx context.Context, app string, opts engine.SyncOptions) (engine.Outcome, error)
 
-// destroyApps deletes each app's tracked resources by syncing it to an empty
-// target with prune, in the given order (the caller reverses needs order so a
-// dependent is removed before what it depends on). AllowEmpty is required: the
-// empty target is intentional here and would otherwise trip the empty-render
-// guard. FailFast keeps it stopping at the first failure so a wedged delete (an
-// RBAC-forbidden or webhook-denied prune) is not masked by the convergence retry
-// that `sync`/`watch` use — surfacing a stuck delete at once is the point.
+// AllowEmpty permits the intentional empty target; FailFast reports a denied delete without retrying.
 func destroyApps(ctx context.Context, apps []config.App, timeout time.Duration, sync destroySyncFunc, report func(app string, results engine.Outcome, took time.Duration)) error {
-	for _, app := range apps {
+	for _, app := range destroyOrder(apps) {
 		syncCtx, cancel := withTimeout(ctx, timeout)
 		start := time.Now()
 		results, err := sync(syncCtx, app.Name, engine.SyncOptions{Prune: true, AllowEmpty: true, FailFast: true})

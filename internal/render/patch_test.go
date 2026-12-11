@@ -22,8 +22,6 @@ func constLookup(m map[string]string) func(string) (string, bool) {
 	return func(n string) (string, bool) { v, ok := m[n]; return v, ok }
 }
 
-// cacheHostPath reads the cache Deployment's cache-vol hostPath from the rendered
-// Objects slice — the one sync applies, so it is what must change.
 func cacheHostPath(t *testing.T, res *Result) string {
 	t.Helper()
 	for _, o := range res.Objects {
@@ -47,8 +45,6 @@ func cacheAppTarget() config.PatchTarget {
 	return config.PatchTarget{Group: "apps", Version: "v1", Kind: "Deployment", Name: "cache", Namespace: "team-a"}
 }
 
-// A patch rewrites the targeted hostPath, expanding ${KSYNC_WORKDIR}, and the
-// change shows in both Objects and YAML() — the two must never drift.
 func TestApplyPatches_ReplaceHostPathWithVar(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -72,7 +68,6 @@ func TestApplyPatches_ReplaceHostPathWithVar(t *testing.T) {
 	}
 }
 
-// Any environment variable can be named, and $$ yields a literal $.
 func TestApplyPatches_EnvVarAndDollarEscape(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -89,7 +84,6 @@ func TestApplyPatches_EnvVarAndDollarEscape(t *testing.T) {
 	}
 }
 
-// An undefined variable fails the patch closed.
 func TestApplyPatches_UndefinedVarFails(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -104,9 +98,6 @@ func TestApplyPatches_UndefinedVarFails(t *testing.T) {
 	}
 }
 
-// An unset variable with a ${VAR:-default} fallback applies the default instead
-// of failing — the opt-out that lets an optional value (e.g. an API key absent
-// in this environment) render to its default rather than break the patch.
 func TestApplyPatches_DefaultExpansionOnUnset(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -123,8 +114,6 @@ func TestApplyPatches_DefaultExpansionOnUnset(t *testing.T) {
 	}
 }
 
-// A failed `test` op aborts the patch (RFC 6902 atomicity) and leaves the
-// object unchanged.
 func TestApplyPatches_TestOpFailsClosed(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -144,7 +133,6 @@ func TestApplyPatches_TestOpFailsClosed(t *testing.T) {
 	}
 }
 
-// A passing `test` op lets the following ops apply.
 func TestApplyPatches_TestOpPasses(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -164,8 +152,6 @@ func TestApplyPatches_TestOpPasses(t *testing.T) {
 	}
 }
 
-// A target matching several objects (twin exists in two namespaces, no
-// namespace pinned) is a fail-closed error, not a silent multi-apply.
 func TestApplyPatches_MultiMatchFails(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -180,7 +166,6 @@ func TestApplyPatches_MultiMatchFails(t *testing.T) {
 	}
 }
 
-// A target matching nothing is also fatal.
 func TestApplyPatches_ZeroMatchFails(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -195,7 +180,6 @@ func TestApplyPatches_ZeroMatchFails(t *testing.T) {
 	}
 }
 
-// Pinning the namespace selects one of two same-named objects.
 func TestApplyPatches_NamespacePinsMatch(t *testing.T) {
 	res := renderPatchFixture(t)
 	patches := []config.Patch{{
@@ -232,20 +216,18 @@ func TestExpandVars(t *testing.T) {
 		{"${B}/sub", "/b/dir/sub", false},
 		{"plain", "plain", false},
 		{"$$literal", "$literal", false},
-		{"a$b", "a$b", false}, // lone $ not starting ${ or $$ stays literal
+		{"a$b", "a$b", false},
 		{"${MISSING}", "", true},
-		{"${A", "", true}, // unterminated
-		{"${}", "", true}, // empty name
-		// ${NAME:-default}: default substituted when unset OR empty (POSIX :- semantics).
-		{"${A:-fallback}", "x", false},              // set and non-empty: value wins, default ignored
-		{"${MISSING:-fallback}", "fallback", false}, // unset: default
-		{"${E:-fallback}", "fallback", false},       // set but empty: default (the colon form)
-		{"${MISSING:-}", "", false},                 // unset, empty default → "" without error (helmfile env "" parity)
+		{"${A", "", true},
+		{"${}", "", true},
+		{"${A:-fallback}", "x", false},
+		{"${MISSING:-fallback}", "fallback", false},
+		{"${E:-fallback}", "fallback", false},
+		{"${MISSING:-}", "", false},
 		{"pre-${MISSING:-mid}-post", "pre-mid-post", false},
-		{"${MISSING:-a:-b}", "a:-b", false}, // only the first ":-" splits; the rest is a literal default
-		{"${:-x}", "", true},                // empty name even with a default
-		// Regression: bare ${NAME} keeps fail-closed/empty behavior unchanged.
-		{"${E}", "", false}, // set but empty, no default: "" without error
+		{"${MISSING:-a:-b}", "a:-b", false},
+		{"${:-x}", "", true},
+		{"${E}", "", false},
 	}
 	for _, c := range cases {
 		got, err := expandVars(c.in, lookup)
@@ -258,5 +240,19 @@ func TestExpandVars(t *testing.T) {
 		if err != nil || got != c.want {
 			t.Errorf("expandVars(%q) = %q, %v; want %q", c.in, got, err, c.want)
 		}
+	}
+}
+
+func TestExpandPatchValuesPreservesPointers(t *testing.T) {
+	got, err := expandPatchValues(`[ {"op":"copy","from":"/${A}","path":"/out/${A}"}, {"op":"add","path":"/list","value":["${A}"]} ]`, constLookup(map[string]string{"A": "expanded"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops, err := config.DecodePatchOps(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 2 || string(ops[0]["from"]) != `"/${A}"` || string(ops[0]["path"]) != `"/out/${A}"` || string(ops[1]["value"]) != `["expanded"]` {
+		t.Errorf("expand variables only inside op values, never in JSON pointers: %s", got)
 	}
 }

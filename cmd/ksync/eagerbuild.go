@@ -9,8 +9,6 @@ import (
 	"github.com/motoki317/ksync/internal/render"
 )
 
-// buildOutcome is one app's eager build result, published once its build
-// goroutine finishes. tags is nil when err is set.
 type buildOutcome struct {
 	tags map[int]string
 	err  error
@@ -53,7 +51,7 @@ func startEagerBuilds(ctx context.Context, apps []config.App, buildFn loop.Build
 			}
 		}
 		if len(todo) == 0 {
-			continue // build-less, or every image overridden
+			continue
 		}
 		ch := make(chan struct{})
 		done[a.Name] = ch
@@ -73,8 +71,6 @@ func startEagerBuilds(ctx context.Context, apps []config.App, buildFn loop.Build
 				}
 				defer func() { <-sem }()
 			}
-			// Independent build batches within the app run concurrently too (the
-			// same fan-out the watch loop uses), bounded by maxParallel.
 			tags, err := loop.BuildAll(ctx, app, todo, buildFn, maxParallel)
 			mu.Lock()
 			outcomes[app.Name] = buildOutcome{tags: tags, err: err}
@@ -84,7 +80,7 @@ func startEagerBuilds(ctx context.Context, apps []config.App, buildFn loop.Build
 	await = func(worker context.Context, app string) buildOutcome {
 		ch, ok := done[app]
 		if !ok {
-			return buildOutcome{} // app has no build
+			return buildOutcome{}
 		}
 		select {
 		case <-ch:

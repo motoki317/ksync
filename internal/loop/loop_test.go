@@ -19,6 +19,23 @@ import (
 	"github.com/motoki317/ksync/internal/render"
 )
 
+func TestPromptWakeupWithoutSchedulerWork(t *testing.T) {
+	deadline := time.Unix(1, 0)
+	for _, tc := range []struct {
+		rule                          string
+		prompting, abortPending, want bool
+	}{
+		{"a pending prompt needs a wakeup at the prompt deadline", false, false, true},
+		{"a stale open prompt needs a wakeup at the prompt deadline even when no scheduler work is due", true, true, true},
+		{"an unchanged open prompt needs no wakeup", true, false, false},
+	} {
+		got, ok := earliestDeadline(promptWakeup(deadline, tc.prompting, tc.abortPending))
+		if ok != tc.want || (ok && !got.Equal(deadline)) {
+			t.Errorf("%s: got %v, %v", tc.rule, got, ok)
+		}
+	}
+}
+
 func TestRun_SyncsAllAppsOnStartThenOnlyChangedOnes(t *testing.T) {
 	tmp := t.TempDir()
 	writeApp(t, tmp, "app1")
@@ -34,10 +51,8 @@ func TestRun_SyncsAllAppsOnStartThenOnlyChangedOnes(t *testing.T) {
 		done <- Run(ctx, apps, rec.sync, Options{Debounce: 30 * time.Millisecond})
 	}()
 
-	// Startup converges every app once.
 	waitFor(t, func() bool { return rec.count("app1") == 1 && rec.count("app2") == 1 })
 
-	// A change under one app re-syncs only that app.
 	writeFile(t, filepath.Join(tmp, "app1", "configmap.yaml"), configmapYAML("changed"))
 	waitFor(t, func() bool { return rec.count("app1") == 2 })
 	if got := rec.count("app2"); got != 1 {
@@ -66,10 +81,8 @@ func TestRun_ResyncTriggerReSyncsEveryApp(t *testing.T) {
 		done <- Run(ctx, apps, rec.sync, Options{Debounce: 20 * time.Millisecond, Resync: resync})
 	}()
 
-	// Startup syncs each app once; no file changes follow.
 	waitFor(t, func() bool { return rec.count("app1") == 1 && rec.count("app2") == 1 })
 
-	// A manual resync re-runs every app without any file change.
 	resync <- struct{}{}
 	waitFor(t, func() bool { return rec.count("app1") == 2 && rec.count("app2") == 2 })
 
@@ -90,15 +103,12 @@ func TestRun_RetriesFailedSyncs(t *testing.T) {
 		done <- Run(ctx, apps, rec.sync, Options{RetryBase: 30 * time.Millisecond})
 	}()
 
-	// First attempt fails; the loop must retry on its own.
 	waitFor(t, func() bool { return rec.count("app1") >= 2 })
 
 	cancel()
 	<-done
 }
 
-// logCapture records every log message the loop emits, so a test can assert on
-// the user-facing lines (the retry announcement) rather than only on behavior.
 type logCapture struct {
 	mu    sync.Mutex
 	lines []string
@@ -116,8 +126,6 @@ func (c *logCapture) has(sub string) bool {
 	return slices.ContainsFunc(c.lines, func(l string) bool { return strings.Contains(l, sub) })
 }
 
-// A failed sync must not be silent: the loop announces the retry with the
-// attempt number, the backoff delay, and the error text (kept for grep-ability).
 func TestRun_AnnouncesSyncRetryWithAttemptAndDelay(t *testing.T) {
 	tmp := t.TempDir()
 	writeApp(t, tmp, "shop")
@@ -133,8 +141,6 @@ func TestRun_AnnouncesSyncRetryWithAttemptAndDelay(t *testing.T) {
 		})
 	}()
 
-	// Two failures precede success; each queues a retry the loop must announce,
-	// with the attempt counter and the doubling backoff (30ms → 60ms).
 	waitFor(t, func() bool {
 		return cap.has("shop: sync failed (attempt 1); retrying in 30ms: induced failure") &&
 			cap.has("shop: sync failed (attempt 2); retrying in 60ms: induced failure")
@@ -170,8 +176,6 @@ func TestRun_PassesRenderedObjectsToSync(t *testing.T) {
 	<-done
 }
 
-// buildApp writes an app whose deployment references image api-b, plus a
-// source dir with a Dockerfile, and returns the two config pieces.
 func buildApp(t *testing.T, base string) config.App {
 	t.Helper()
 	writeFile(t, filepath.Join(base, "app1", "kustomization.yaml"), "resources:\n  - deployment.yaml\n")
@@ -208,11 +212,11 @@ spec:
 
 type fakeBuilder struct {
 	mu     sync.Mutex
-	count  int      // total images built (sum over batches)
-	calls  int      // buildFn invocations (batches)
-	maxLen int      // largest batch seen
-	fail   int      // fail this many leading images
-	apps   []string // owning app name per invocation, in call order
+	count  int
+	calls  int
+	maxLen int
+	fail   int
+	apps   []string
 }
 
 func (f *fakeBuilder) build(_ context.Context, app string, builds []config.Build) ([]string, error) {
@@ -252,7 +256,6 @@ func (f *fakeBuilder) batches() int {
 	return f.calls
 }
 
-// objectSink captures the image of the synced Deployment per call.
 type objectSink struct {
 	mu     sync.Mutex
 	images []string
@@ -293,8 +296,6 @@ func TestRun_BuildsOnStartupAndInjectsTheTag(t *testing.T) {
 	if got := sink.synced()[0]; got != "api-b:ksync-000000000001" {
 		t.Errorf("synced image = %q, want the injected dev tag", got)
 	}
-	// The owning app name reaches the build func — it is what disambiguates a
-	// group built per-app in the progress label ("build <group> (<app>)").
 	builder.mu.Lock()
 	gotApp := builder.apps[0]
 	builder.mu.Unlock()
@@ -302,7 +303,6 @@ func TestRun_BuildsOnStartupAndInjectsTheTag(t *testing.T) {
 		t.Errorf("build func got app %q, want %q", gotApp, "app1")
 	}
 
-	// A manifest-only change re-syncs with the remembered tag, no rebuild.
 	writeFile(t, filepath.Join(tmp, "app1", "deployment.yaml"),
 		strings.Replace(deploymentYAML, "name: api", "name: api-renamed", 1))
 	waitFor(t, func() bool { return len(sink.synced()) == 2 })
@@ -313,7 +313,6 @@ func TestRun_BuildsOnStartupAndInjectsTheTag(t *testing.T) {
 		t.Errorf("synced image = %q, want the remembered dev tag", got)
 	}
 
-	// A source change rebuilds and rolls the tag.
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
 	waitFor(t, func() bool { return len(sink.synced()) == 3 })
 	if got := builder.builds(); got != 2 {
@@ -329,10 +328,6 @@ func TestRun_BuildsOnStartupAndInjectsTheTag(t *testing.T) {
 	}
 }
 
-// A full resync (the Resync trigger, and the identical dropped-event recovery)
-// must rebuild a build app, not merely redeploy it: a missed event may have been
-// a source edit, so reusing the last tag would ship stale code. Both callers run
-// the same resyncAll closure, so the Resync trigger exercises that path.
 func TestRun_ResyncRebuildsBuildApps(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
@@ -345,14 +340,11 @@ func TestRun_ResyncRebuildsBuildApps(t *testing.T) {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, Build: builder.build, Resync: resync})
 	}()
 
-	// Startup builds once and deploys the dev tag.
 	waitFor(t, func() bool { return len(sink.synced()) == 1 })
 	if got := builder.builds(); got != 1 {
 		t.Fatalf("startup builds = %d, want 1", got)
 	}
 
-	// A resync rebuilds and deploys the fresh tag — not a bare redeploy of the
-	// remembered one.
 	resync <- struct{}{}
 	waitFor(t, func() bool { return len(sink.synced()) == 2 })
 	if got := builder.builds(); got != 2 {
@@ -368,12 +360,6 @@ func TestRun_ResyncRebuildsBuildApps(t *testing.T) {
 	}
 }
 
-// An overridden build seeds the deploy on first convergence but is still watched:
-// the first source change drops the override and the entry rebuilds from then on
-// (takeover). This app's only build is overridden, so the test also proves a
-// fully-overridden app is registered in the build scheduler at startup — without
-// that registration the takeover's MarkDirty is a silent no-op, the rebuild never
-// schedules, and the deploy gates on it forever.
 func TestRun_OverriddenImageTakesOverOnSourceChange(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
@@ -381,13 +367,12 @@ func TestRun_OverriddenImageTakesOverOnSourceChange(t *testing.T) {
 	sink := &objectSink{}
 	overrides := map[string]render.Image{"api-b": {Name: "api-b", NewTag: "supplied-1"}}
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, Build: builder.build, Overrides: overrides})
 	}()
 
-	// Startup deploys the supplied ref and builds nothing (same first-time behavior
-	// as `ksync sync`).
 	waitFor(t, func() bool { return len(sink.synced()) == 1 })
 	if got := sink.synced()[0]; got != "api-b:supplied-1" {
 		t.Errorf("startup synced image = %q, want the supplied override", got)
@@ -396,8 +381,6 @@ func TestRun_OverriddenImageTakesOverOnSourceChange(t *testing.T) {
 		t.Errorf("startup builds = %d, want 0 (an overridden image is not built)", got)
 	}
 
-	// A manifest-only edit redeploys but does not take over: the override still
-	// stands, so the supplied ref is re-injected and still nothing builds.
 	writeFile(t, filepath.Join(tmp, "app1", "deployment.yaml"),
 		strings.Replace(deploymentYAML, "name: api", "name: api-renamed", 1))
 	waitFor(t, func() bool { return len(sink.synced()) == 2 })
@@ -408,11 +391,8 @@ func TestRun_OverriddenImageTakesOverOnSourceChange(t *testing.T) {
 		t.Errorf("after manifest edit builds = %d, want 0 (only a source change takes over)", got)
 	}
 
-	// A source edit takes over: the entry rebuilds and the deploy injects the built
-	// tag from now on. The build only schedules because the fully-overridden app
-	// was registered in the build scheduler despite having nothing to build at start.
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
-	waitFor(t, func() bool { return builder.builds() == 1 && len(sink.synced()) == 3 })
+	waitForRule(t, "a source edit to a fully overridden app must deploy the first built tag", func() bool { return builder.builds() == 1 && len(sink.synced()) == 3 })
 	if got := sink.synced()[2]; got != "api-b:ksync-000000000001" {
 		t.Errorf("after source edit synced image = %q, want the freshly built tag", got)
 	}
@@ -423,14 +403,10 @@ func TestRun_OverriddenImageTakesOverOnSourceChange(t *testing.T) {
 	}
 }
 
-// With the manual gate, an overridden build's source change is held for the user's
-// decision — the override stands while it waits — and confirming it takes over: the
-// override drops and the entry rebuilds, so the deploy switches from the supplied
-// ref to the freshly built tag ("prompts first, then takes over").
 func TestRun_GateReleaseTakesOverOverride(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
-	app.Build[0].Name = "api-b" // config.Parse defaults this; set it directly here
+	app.Build[0].Name = "api-b"
 	builder := &fakeBuilder{}
 	sink := &objectSink{}
 	overrides := map[string]render.Image{"api-b": {Name: "api-b", NewTag: "supplied-1"}}
@@ -442,15 +418,11 @@ func TestRun_GateReleaseTakesOverOverride(t *testing.T) {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, Build: builder.build, Overrides: overrides, Gate: g.gate()})
 	}()
 
-	// Startup converges automatically (the gate holds only incremental change),
-	// deploying the supplied ref.
 	waitFor(t, func() bool { return len(sink.synced()) == 1 })
 	if got := sink.synced()[0]; got != "api-b:supplied-1" {
 		t.Errorf("startup synced image = %q, want the supplied override", got)
 	}
 
-	// A source edit is held for confirmation; the override still stands, so nothing
-	// is built or redeployed yet.
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
 	waitFor(t, func() bool { return g.askCount() == 1 })
 	items := g.lastAsk()
@@ -461,8 +433,6 @@ func TestRun_GateReleaseTakesOverOverride(t *testing.T) {
 		t.Fatalf("build ran before confirmation: builds=%d, want 0 (held)", got)
 	}
 
-	// Confirming takes over: the override drops, the entry rebuilds, and the deploy
-	// injects the built tag instead of the supplied ref.
 	g.decided <- Decision{Selected: items}
 	waitFor(t, func() bool { return builder.builds() == 1 && len(sink.synced()) == 2 })
 	if got := sink.synced()[1]; got != "api-b:ksync-000000000001" {
@@ -496,31 +466,32 @@ func TestRun_ResyncAfterTakeoverRebuilds(t *testing.T) {
 	overrides := map[string]render.Image{"api-b": {Name: "api-b", NewTag: "supplied-1"}}
 	resync := make(chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, Build: builder.build, Overrides: overrides, Resync: resync})
 	}()
 
-	// Startup deploys the supplied ref and builds nothing.
 	waitFor(t, func() bool { return len(sink.synced()) == 1 })
 	if got := sink.synced()[0]; got != "api-b:supplied-1" {
 		t.Fatalf("startup synced image = %q, want the supplied override", got)
 	}
 
-	// A source edit takes the (only, overridden) entry over: it rebuilds and the
-	// deploy switches to the built tag.
+	resync <- struct{}{}
+	waitForRule(t, "resync before takeover must redeploy the supplied ref without building", func() bool { return len(sink.synced()) == 2 })
+	if got := sink.synced()[1]; got != "api-b:supplied-1" || builder.builds() != 0 {
+		t.Fatalf("resync before takeover must redeploy the supplied ref without building: got %s, %d builds", got, builder.builds())
+	}
+
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
-	waitFor(t, func() bool { return builder.builds() == 1 && len(sink.synced()) == 2 })
-	if got := sink.synced()[1]; got != "api-b:ksync-000000000001" {
+	waitFor(t, func() bool { return builder.builds() == 1 && len(sink.synced()) == 3 })
+	if got := sink.synced()[2]; got != "api-b:ksync-000000000001" {
 		t.Fatalf("after takeover synced image = %q, want the first built tag", got)
 	}
 
-	// A resync must now rebuild the taken-over entry (a fresh tag), not redeploy the
-	// stale one — and must not hang. Reaching a second build proves resyncAll marked
-	// the build scheduler for this once-fully-overridden, now-registered app.
 	resync <- struct{}{}
-	waitFor(t, func() bool { return builder.builds() == 2 && len(sink.synced()) == 3 })
-	if got := sink.synced()[2]; got != "api-b:ksync-000000000002" {
+	waitForRule(t, "resync after takeover must deploy the second built tag", func() bool { return builder.builds() == 2 && len(sink.synced()) == 4 })
+	if got := sink.synced()[3]; got != "api-b:ksync-000000000002" {
 		t.Errorf("after resync synced image = %q, want the freshly rebuilt tag", got)
 	}
 
@@ -530,8 +501,6 @@ func TestRun_ResyncAfterTakeoverRebuilds(t *testing.T) {
 	}
 }
 
-// groupApp writes an app with two grouped build entries sharing one context,
-// and a kustomization deploying both images.
 func groupApp(t *testing.T, base string) config.App {
 	t.Helper()
 	writeFile(t, filepath.Join(base, "app1", "kustomization.yaml"), "resources:\n  - deployment.yaml\n")
@@ -613,8 +582,6 @@ func TestRun_BuildGroupBatchesDirtyMembers(t *testing.T) {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, Build: builder.build})
 	}()
 
-	// Startup builds both grouped images in ONE batch (one bulk command), and
-	// both tags are injected.
 	waitFor(t, func() bool { return len(sink.synced()) == 2 })
 	if got := builder.widest(); got != 2 {
 		t.Errorf("widest batch = %d, want 2 (both group members built together)", got)
@@ -623,7 +590,6 @@ func TestRun_BuildGroupBatchesDirtyMembers(t *testing.T) {
 		t.Errorf("synced images = %v, want both group tags injected", imgs)
 	}
 
-	// A source edit dirties both members; they rebuild together in one batch.
 	calls := builder.batches()
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
 	waitFor(t, func() bool { return len(sink.synced()) == 4 })
@@ -637,10 +603,7 @@ func TestRun_BuildGroupBatchesDirtyMembers(t *testing.T) {
 	}
 }
 
-// concBuilder reports the peak number of build calls in flight at once. Each
-// call blocks at a barrier until `want` calls are concurrent (proving the
-// batches build in parallel) or a short timeout elapses (so a sequential
-// regression still returns, having only ever reached a peak of 1).
+// The barrier times out so a sequential build fails the peak check instead of hanging.
 type concBuilder struct {
 	want     int
 	mu       sync.Mutex
@@ -693,8 +656,6 @@ func (c *concBuilder) peakConcurrency() int {
 	return c.peak
 }
 
-// multiBuildApp writes an app with n ungrouped build entries (n independent
-// batches), each image deployed by its own manifest.
 func multiBuildApp(t *testing.T, base string, n int) config.App {
 	t.Helper()
 	src := filepath.Join(base, "src")
@@ -741,8 +702,6 @@ func TestRun_BuildsIndependentBatchesConcurrently(t *testing.T) {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, MaxParallel: 4, Build: builder.build})
 	}()
 
-	// All three batches must be building at once; sequential builds would peak
-	// at one. (The barrier releases as soon as the third call arrives.)
 	waitFor(t, func() bool { return len(sink.synced()) == 3 })
 	if got := builder.peakConcurrency(); got < 3 {
 		t.Errorf("peak concurrent builds = %d, want 3 (independent batches must build in parallel)", got)
@@ -754,13 +713,9 @@ func TestRun_BuildsIndependentBatchesConcurrently(t *testing.T) {
 	}
 }
 
-// TestRun_BuildConcurrencyRespectsMaxParallel proves the per-app cap holds: with
-// MaxParallel=2 and three batches, at most two build at once.
 func TestRun_BuildConcurrencyRespectsMaxParallel(t *testing.T) {
 	tmp := t.TempDir()
 	app := multiBuildApp(t, tmp, 3)
-	// want=2: the barrier releases at two concurrent builds, so the third runs
-	// after one frees a slot — peak must never exceed the cap.
 	builder := newConcBuilder(2)
 	sink := &objectSink{}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -793,8 +748,7 @@ func TestRun_DockerignoredChangeDoesNotRebuild(t *testing.T) {
 	}()
 	waitFor(t, func() bool { return len(sink.synced()) == 1 })
 
-	// The ignored file cannot affect the image; prove no rebuild happened by
-	// ordering a manifest-driven sync after it and checking the build count.
+	// Wait for a later manifest sync before checking that the ignored edit caused no build.
 	writeFile(t, filepath.Join(tmp, "src", "NOTES.md"), "irrelevant\n")
 	writeFile(t, filepath.Join(tmp, "app1", "deployment.yaml"),
 		strings.Replace(deploymentYAML, "name: api", "name: api-renamed", 1))
@@ -818,8 +772,6 @@ func TestRun_FailedBuildRetriesAndBlocksSync(t *testing.T) {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, RetryBase: 30 * time.Millisecond, Build: builder.build})
 	}()
 
-	// The first build fails: no sync may happen with an unbuilt image; the
-	// retry rebuilds and only then syncs, with the fresh tag injected.
 	waitFor(t, func() bool { return len(sink.synced()) == 1 })
 	if got := builder.builds(); got != 2 {
 		t.Errorf("builds = %d, want 2 (initial failure + retry)", got)
@@ -832,8 +784,6 @@ func TestRun_FailedBuildRetriesAndBlocksSync(t *testing.T) {
 	<-done
 }
 
-// buildAppNamed writes a build-app with its own name, image, source dir, and a
-// kustomization deploying that one image.
 func buildAppNamed(t *testing.T, base, name, img string) config.App {
 	t.Helper()
 	appDir := filepath.Join(base, name)
@@ -1141,7 +1091,7 @@ func TestRun_NeedNotesSeePatchedRepos(t *testing.T) {
 		t.Error("OnRender did not run before sync")
 	}
 	if got := sink.synced(); !slices.Equal(got, []string{"ghcr.io/app/worker:supplied"}) {
-		t.Errorf("synced images = %v, want override", got)
+		t.Errorf("image injection must win over the patch: got %v", got)
 	}
 }
 
@@ -1255,12 +1205,6 @@ func TestRun_ConsumerGateClearsHeldManifestChange(t *testing.T) {
 	}
 }
 
-// TestRun_DependentBuildsWhileDependencyDeploys is the core of the build/deploy
-// split: a dependent's build must run while its dependency is still deploying,
-// not behind it. App b needs a; a's deploy is held in flight until b's build is
-// observed to start. Builds are needs-free, so b builds immediately and the gate
-// releases; under the old fused run b's build would wait for a's deploy and this
-// would deadlock (caught by the timeout). b's *deploy* still waits for a.
 func TestRun_DependentBuildsWhileDependencyDeploys(t *testing.T) {
 	tmp := t.TempDir()
 	a := buildAppNamed(t, tmp, "a", "img-a")
@@ -1285,7 +1229,7 @@ func TestRun_DependentBuildsWhileDependencyDeploys(t *testing.T) {
 	deployed := map[string]int{}
 	syncFn := func(_ context.Context, app string, _ []*unstructured.Unstructured) (SyncStats, error) {
 		if app == "a" {
-			<-releaseADeploy // hold a's deploy in flight
+			<-releaseADeploy
 		}
 		mu.Lock()
 		deployed[app]++
@@ -1302,13 +1246,11 @@ func TestRun_DependentBuildsWhileDependencyDeploys(t *testing.T) {
 	select {
 	case <-bBuildStarted:
 	case <-time.After(3 * time.Second):
-		close(releaseADeploy) // unblock so Run can shut down cleanly
+		close(releaseADeploy) // let Run exit on test failure
 		cancel()
 		<-done
 		t.Fatal("b's build did not start while a's deploy was in flight — builds are still gated by needs")
 	}
-	// a's deploy is still blocked here; releasing it lets the stack converge, with
-	// b's deploy following a's (the needs edge on the deploy phase still holds).
 	close(releaseADeploy)
 	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return deployed["a"] == 1 && deployed["b"] == 1 })
 
@@ -1318,15 +1260,12 @@ func TestRun_DependentBuildsWhileDependencyDeploys(t *testing.T) {
 	}
 }
 
-// fakeGate is a test double for the manual gate: it records each Ask's items and
-// lets the test drive the Decision channel, so the gate's hold/release behavior
-// is exercised without a real terminal.
 type fakeGate struct {
 	mu      sync.Mutex
 	asks    [][]PendingItem
 	aborts  int
 	decided chan Decision
-	done    chan struct{} // closed on cleanup; releases a blocked abort send
+	done    chan struct{} // cleanup must unblock a pending abort send
 }
 
 func newFakeGate() *fakeGate {
@@ -1341,8 +1280,7 @@ func (g *fakeGate) ask(items []PendingItem) {
 	g.mu.Unlock()
 }
 
-// abort mimics the real gate: an aborted picker reports Reask, asynchronously since
-// the loop calls Abort from its own goroutine and reads decided in its select.
+// Send Reask asynchronously: the loop calls Abort and cannot receive until it returns.
 func (g *fakeGate) abort() {
 	g.mu.Lock()
 	g.aborts++
@@ -1378,12 +1316,10 @@ func (g *fakeGate) lastAsk() []PendingItem {
 	return append([]PendingItem(nil), g.asks[len(g.asks)-1]...)
 }
 
-// A held source change is not built until the user decides; the gate is asked
-// with the dirty image, and the matching decision then builds and deploys it.
 func TestRun_GateHoldsBuildUntilDecision(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
-	app.Build[0].Name = "api-b" // config.Parse defaults this; set it directly here
+	app.Build[0].Name = "api-b"
 	builder := &fakeBuilder{}
 	sink := &objectSink{}
 	g := newFakeGate()
@@ -1393,7 +1329,6 @@ func TestRun_GateHoldsBuildUntilDecision(t *testing.T) {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, Build: builder.build, Gate: g.gate()})
 	}()
 
-	// Startup still converges automatically (the gate only holds incremental change).
 	waitFor(t, func() bool { return len(sink.synced()) == 1 && builder.builds() == 1 })
 
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
@@ -1415,7 +1350,6 @@ func TestRun_GateHoldsBuildUntilDecision(t *testing.T) {
 	}
 }
 
-// Skipping (an empty decision) builds nothing; a later, new change re-asks.
 func TestRun_GateSkipBuildsNothing(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
@@ -1431,15 +1365,13 @@ func TestRun_GateSkipBuildsNothing(t *testing.T) {
 
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edit 1\n")
 	waitFor(t, func() bool { return g.askCount() == 1 })
-	g.decided <- Decision{} // skip
+	g.decided <- Decision{}
 
-	// Nothing should build; a skip holds without acting.
 	time.Sleep(100 * time.Millisecond)
 	if got := builder.builds(); got != 1 {
 		t.Fatalf("skip built anyway: builds=%d, want 1", got)
 	}
 
-	// A fresh change re-arms the prompt.
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edit 2\n")
 	waitFor(t, func() bool { return g.askCount() == 2 })
 
@@ -1447,8 +1379,6 @@ func TestRun_GateSkipBuildsNothing(t *testing.T) {
 	<-done
 }
 
-// A manifest-only change is offered as a deploy-only item and, when chosen,
-// redeploys without rebuilding.
 func TestRun_GateManifestChangeIsDeployOnly(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
@@ -1480,11 +1410,9 @@ func TestRun_GateManifestChangeIsDeployOnly(t *testing.T) {
 	<-done
 }
 
-// Selecting a subset builds only the chosen images; the unselected one stays
-// pending and is re-offered once the chosen work finishes.
 func TestRun_GateSubsetLeavesRemainderPending(t *testing.T) {
 	tmp := t.TempDir()
-	app := multiBuildApp(t, tmp, 2) // images api-b, api-c from one shared source dir
+	app := multiBuildApp(t, tmp, 2)
 	builder := &fakeBuilder{}
 	sink := &objectSink{}
 	g := newFakeGate()
@@ -1493,10 +1421,8 @@ func TestRun_GateSubsetLeavesRemainderPending(t *testing.T) {
 	go func() {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, MaxParallel: 4, Build: builder.build, Gate: g.gate()})
 	}()
-	// Startup builds both images.
 	waitFor(t, func() bool { return builder.builds() == 2 })
 
-	// A shared-source edit dirties both; the gate offers both.
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
 	waitFor(t, func() bool { return g.askCount() == 1 })
 	items := g.lastAsk()
@@ -1504,11 +1430,8 @@ func TestRun_GateSubsetLeavesRemainderPending(t *testing.T) {
 		t.Fatalf("ask items = %+v, want both dirty images", items)
 	}
 
-	// Choose only the first image.
 	g.decided <- Decision{Selected: items[:1]}
-	// Exactly one more build runs (the chosen image); the other stays held.
 	waitFor(t, func() bool { return builder.builds() == 3 })
-	// The remainder is re-offered once the chosen work finishes.
 	waitFor(t, func() bool { return g.askCount() == 2 })
 	remainder := g.lastAsk()
 	if len(remainder) != 1 || remainder[0].App != items[1].App || remainder[0].Build != items[1].Build {
@@ -1522,16 +1445,10 @@ func TestRun_GateSubsetLeavesRemainderPending(t *testing.T) {
 	<-done
 }
 
-// A change that lands while a prompt is already open must fold into it: the loop
-// aborts the stale prompt and re-asks with the new item included, so the developer
-// sees every pending app rather than only those dirty when the prompt first opened.
-// Regression: the second app's edit was silently held until the first was rebuilt.
 func TestRun_GateFoldsNewChangeIntoOpenPrompt(t *testing.T) {
 	tmp := t.TempDir()
 	appA := buildApp(t, tmp)
 	appA.Build[0].Name = "api-b"
-	// A second, independent build app with its own source dir, so each app is
-	// edited separately (multiBuildApp shares one source, dirtying every image).
 	srcB := filepath.Join(tmp, "srcB")
 	writeFile(t, filepath.Join(srcB, "Dockerfile"), "FROM scratch\n")
 	writeFile(t, filepath.Join(srcB, "main.go"), "package main\n")
@@ -1554,18 +1471,14 @@ func TestRun_GateFoldsNewChangeIntoOpenPrompt(t *testing.T) {
 	go func() {
 		done <- Run(ctx, []config.App{appA, appB}, sink.sync, Options{Debounce: 20 * time.Millisecond, MaxParallel: 4, Build: builder.build, Gate: g.gate()})
 	}()
-	// Startup converges both apps.
 	waitFor(t, func() bool { return builder.builds() == 2 && len(sink.synced()) == 2 })
 
-	// Edit app A's source → the gate opens, asking for app1 only.
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // A\n")
 	waitFor(t, func() bool { return g.askCount() == 1 })
 	if items := g.lastAsk(); len(items) != 1 || items[0].App != "app1" {
 		t.Fatalf("first ask = %+v, want one item for app1", items)
 	}
 
-	// While that prompt is open, edit app B's source. The loop must abort the open
-	// prompt and re-ask with BOTH apps folded in.
 	writeFile(t, filepath.Join(srcB, "main.go"), "package main // B\n")
 	waitFor(t, func() bool { return len(g.lastAsk()) == 2 })
 	if g.abortCount() == 0 {
@@ -1578,12 +1491,10 @@ func TestRun_GateFoldsNewChangeIntoOpenPrompt(t *testing.T) {
 	if !apps["app1"] || !apps["app2"] {
 		t.Fatalf("re-ask = %+v, want both app1 and app2", g.lastAsk())
 	}
-	// Nothing built for the held changes yet — still awaiting a decision.
 	if got := builder.builds(); got != 2 {
 		t.Fatalf("a held change built before any decision: builds=%d, want 2", got)
 	}
 
-	// Decide on the full set → both rebuild.
 	g.decided <- Decision{Selected: g.lastAsk()}
 	waitFor(t, func() bool { return builder.builds() == 4 })
 
@@ -1591,8 +1502,6 @@ func TestRun_GateFoldsNewChangeIntoOpenPrompt(t *testing.T) {
 	<-done
 }
 
-// idleRecorder counts the loop's OnIdle calls (one per settled batch) and keeps
-// the last reported batch duration.
 type idleRecorder struct {
 	mu    sync.Mutex
 	calls int
@@ -1618,9 +1527,6 @@ func (r *idleRecorder) lastTook() time.Duration {
 	return r.last
 }
 
-// OnIdle fires exactly once when a batch settles back to idle: once for the
-// initial convergence (however many apps it synced), and once more per later
-// change batch — the signal the command layer turns into a per-batch summary.
 func TestRun_OnIdleFiresOncePerBatch(t *testing.T) {
 	tmp := t.TempDir()
 	writeApp(t, tmp, "app1")
@@ -1637,14 +1543,12 @@ func TestRun_OnIdleFiresOncePerBatch(t *testing.T) {
 		done <- Run(ctx, apps, rec.sync, Options{Debounce: 20 * time.Millisecond, OnIdle: idle.onIdle})
 	}()
 
-	// The whole startup convergence settles to idle once, not once per app.
 	waitFor(t, func() bool { return rec.count("app1") == 1 && rec.count("app2") == 1 })
 	waitFor(t, func() bool { return idle.count() == 1 })
 	if idle.lastTook() <= 0 {
 		t.Errorf("OnIdle took = %v, want a positive batch duration", idle.lastTook())
 	}
 
-	// One change forms a new batch; settling again fires OnIdle a second time.
 	writeFile(t, filepath.Join(tmp, "app1", "configmap.yaml"), configmapYAML("changed"))
 	waitFor(t, func() bool { return idle.count() == 2 })
 
@@ -1654,9 +1558,6 @@ func TestRun_OnIdleFiresOncePerBatch(t *testing.T) {
 	}
 }
 
-// A change merely held by the manual gate (then skipped) runs no build or
-// deploy, so the loop never re-enters a busy span and OnIdle must not fire — a
-// "finished" summary for work that never ran would be misleading.
 func TestRun_OnIdleNotFiredByHeldGateChange(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
@@ -1669,13 +1570,12 @@ func TestRun_OnIdleNotFiredByHeldGateChange(t *testing.T) {
 	go func() {
 		done <- Run(ctx, []config.App{app}, sink.sync, Options{Debounce: 20 * time.Millisecond, Build: builder.build, Gate: g.gate(), OnIdle: idle.onIdle})
 	}()
-	// Startup convergence still fires OnIdle once (it runs work directly).
 	waitFor(t, func() bool { return len(sink.synced()) == 1 })
 	waitFor(t, func() bool { return idle.count() == 1 })
 
 	writeFile(t, filepath.Join(tmp, "src", "main.go"), "package main // edited\n")
 	waitFor(t, func() bool { return g.askCount() == 1 })
-	g.decided <- Decision{} // skip: hold the change, run nothing
+	g.decided <- Decision{}
 
 	time.Sleep(100 * time.Millisecond)
 	if got := idle.count(); got != 1 {
@@ -1689,7 +1589,7 @@ func TestRun_OnIdleNotFiredByHeldGateChange(t *testing.T) {
 type recorder struct {
 	mu        sync.Mutex
 	calls     map[string]int
-	failFirst int // fail this many leading calls per app
+	failFirst int
 }
 
 func (r *recorder) sync(_ context.Context, app string, _ []*unstructured.Unstructured) (SyncStats, error) {
@@ -1710,6 +1610,11 @@ func (r *recorder) count(app string) int {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
+	waitForRule(t, "condition not reached within deadline", cond)
+}
+
+func waitForRule(t *testing.T, rule string, cond func() bool) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
@@ -1717,7 +1622,7 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("condition not reached within deadline")
+	t.Fatal(rule)
 }
 
 func writeApp(t *testing.T, base, name string) {

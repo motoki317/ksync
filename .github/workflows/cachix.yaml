@@ -1,10 +1,5 @@
-# Pre-build the flake package on every main/tag and push it to the cachix binary
-# cache, so `nix run github:motoki317/ksync` and downstream `nix develop`s that
-# depend on ksync substitute the binary instead of compiling it.
-#
-# Requires the repo secret CACHIX_AUTH_TOKEN (a write token for the
-# motoki317-ksync cache). Until that secret and the cache exist, this workflow
-# builds successfully but cannot push.
+# Cache binaries so Nix users need not compile ksync. Publishing requires
+# CACHIX_AUTH_TOKEN with write access to the motoki317-ksync cache.
 name: cachix
 
 on:

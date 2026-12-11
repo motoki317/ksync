@@ -7,16 +7,10 @@ import (
 	"github.com/motoki317/ksync/internal/config"
 )
 
-// runByNeeds runs fn for every app, up to maxParallel concurrently, starting an
-// app only once every app it needs has finished. apps must be topologically
-// sorted (config.SortByNeeds). It returns the first error and, on any error,
-// cancels the derived context so apps not yet started are skipped.
 func runByNeeds(ctx context.Context, apps []config.App, maxParallel int, fn func(context.Context, config.App) error) error {
 	if len(apps) == 0 {
 		return nil
 	}
-	// 0 (or negative) means no limit; a cap above the app count is the same as
-	// the count, so the semaphore never holds more slots than can ever be used.
 	if maxParallel < 1 || maxParallel > len(apps) {
 		maxParallel = len(apps)
 	}
@@ -38,7 +32,7 @@ func runByNeeds(ctx context.Context, apps []config.App, maxParallel int, fn func
 			for _, dep := range a.Needs {
 				ch, ok := done[dep]
 				if !ok {
-					continue // need is outside this run's app set
+					continue
 				}
 				select {
 				case <-ch:
@@ -52,12 +46,8 @@ func runByNeeds(ctx context.Context, apps []config.App, maxParallel int, fn func
 				return
 			}
 			defer func() { <-sem }()
-			// A need's done channel closes on failure as well as success, and a
-			// failed need cancels ctx before that close. The waits above use
-			// select, which may take a ready closed-channel case even when
-			// ctx.Done() is also ready — so without this re-check a dependent
-			// could run after the need it waited on failed. cancel() happens
-			// before the close, so a cancellation is always observable here.
+			// A failed need cancels before closing done. A select can still take another ready case,
+			// so check cancellation again after acquiring the slot.
 			if ctx.Err() != nil {
 				return
 			}

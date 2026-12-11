@@ -7,13 +7,8 @@ import (
 	"testing"
 )
 
-// vterm is a minimal terminal model: it replays the exact control bytes the
-// console emits — CR, newline (ONLCR: cursor to column 0 of the next row), clear-
-// to-end-of-line (\x1b[K), and cursor-up (\x1b[1A) — to reconstruct the final
-// on-screen text. The live block is painted then erased/redrawn in place, so a
-// plain byte buffer cannot show what the developer ends up seeing; replaying the
-// control codes does. It exists to pin the one thing callers kept getting wrong by
-// hand: exactly one blank line between sections, and none missing or doubled.
+// A byte buffer includes text the console later erased. Replay the controls to check
+// what remains on screen.
 type vterm struct {
 	lines [][]rune
 	row   int
@@ -52,19 +47,18 @@ func (v *vterm) feed(s string) {
 		case rs[i] == '\r':
 			v.col = 0
 		case rs[i] == 0x1b && i+1 < len(rs) && rs[i+1] == '[':
-			// CSI: consume until the final letter; handle the two the console uses.
 			j := i + 2
 			for j < len(rs) && (rs[j] >= '0' && rs[j] <= '9') {
 				j++
 			}
 			if j < len(rs) {
 				switch rs[j] {
-				case 'K': // clear from the cursor to end of line
+				case 'K': // clear to end of line
 					line := v.at(v.row)
 					if v.col < len(line) {
 						v.lines[v.row] = line[:v.col]
 					}
-				case 'A': // cursor up one row (column unchanged)
+				case 'A': // move up one row in the same column
 					if v.row > 0 {
 						v.row--
 					}
@@ -77,9 +71,6 @@ func (v *vterm) feed(s string) {
 	}
 }
 
-// screen returns the reconstructed lines, right-trimmed, with a single trailing
-// empty line dropped (the cursor sits at column 0 of a fresh row after the last
-// committed newline) — so the result is exactly the committed scrollback.
 func (v *vterm) screen() []string {
 	out := make([]string, len(v.lines))
 	for i, ln := range v.lines {
@@ -91,16 +82,12 @@ func (v *vterm) screen() []string {
 	return out
 }
 
-// renderConsole replays everything the console wrote to buf into a vterm and
-// returns the final on-screen lines.
 func renderConsole(buf *bytes.Buffer) []string {
 	v := &vterm{}
 	v.feed(buf.String())
 	return v.screen()
 }
 
-// blanksAround reports the indices in lines that are blank, so a test can assert
-// where the separators landed without pinning the exact (colored) content.
 func nonBlankCount(lines []string) int {
 	n := 0
 	for _, ln := range lines {
@@ -111,17 +98,10 @@ func nonBlankCount(lines []string) int {
 	return n
 }
 
-// A whole multi-app convergence and a follow-up rebuild must read as cleanly
-// separated sections: exactly one blank line between the log line and the Plan,
-// the Plan and the streamed pipelines, the pipelines and the Summary, and the
-// Summary and the watching line — and the rebuild that follows must be set off
-// from the watching line above it (the bug this guards: it glued straight on).
 func TestConsole_SectionSpacing(t *testing.T) {
 	var buf bytes.Buffer
 	c := &console{w: &buf, cols: cols80, rows: bigRows}
 
-	// Convergence: a watching log line, the Plan, the live Summary footer, two app
-	// pipelines that finish, then the committed Summary and the watching line.
 	c.line(SectionLog, &buf, "Watching for changes\n")
 	c.line(SectionPlan, &buf, "Plan\n  2 apps → ctx\n  team-a api-b\n")
 	c.setFooter(&buf, cols80, bigRows, func() []string { return []string{"Summary", "  Apps  0/2 synced"} })
@@ -155,16 +135,12 @@ func TestConsole_SectionSpacing(t *testing.T) {
 		t.Fatalf("convergence scrollback mismatch:\n got %#v\nwant %#v", got, want)
 	}
 
-	// The reported bug: a rebuild after the watching line glued onto it. The block
-	// starts fresh, so it must be one blank line below the watching line.
 	r := item("⠋ team-a  building")
 	c.addItem(&buf, cols80, bigRows, r)
 	c.finishItem(r, "team-a  1.3s\n  ✓ 🔨 build  1.0s\n  ✓ 🚢 deploy  0 applied  0.1s\n")
 	c.line(SectionLog, &buf, "Finished, watching for changes\n")
 
 	got := renderConsole(&buf)
-	// Find the first watching line; the next non-empty line must be the rebuild
-	// header, with exactly one blank between them.
 	idx := -1
 	for i, ln := range got {
 		if ln == "Finished, watching for changes" {
@@ -180,8 +156,6 @@ func TestConsole_SectionSpacing(t *testing.T) {
 	}
 }
 
-// No two adjacent blank lines and no leading blank, across the same sequence —
-// the structural guarantee, independent of the exact content above.
 func TestConsole_NoDoubleOrLeadingBlanks(t *testing.T) {
 	var buf bytes.Buffer
 	c := &console{w: &buf, cols: cols80, rows: bigRows}

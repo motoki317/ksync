@@ -7,7 +7,7 @@ the source of gitops-engine, the ArgoCD sync engine that ksync uses
 The user-facing summary is `ksync help hooks`.
 
 Source paths are relative to the `gitops-engine` tree of the argo-cd monorepo, at the commit pinned
-in `go.mod` (argo-cd v3.4.3).
+in `go.mod`.
 
 ## Hooks
 
