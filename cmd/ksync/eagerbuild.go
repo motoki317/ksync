@@ -16,6 +16,17 @@ type buildOutcome struct {
 	err  error
 }
 
+func runWithEagerBuilds(ctx context.Context, apps []config.App, buildFn loop.BuildFunc, maxParallel int, overrides map[string]render.Image, deploy func(context.Context, config.App, func(string) buildOutcome) error) error {
+	buildCtx, cancel := context.WithCancel(ctx)
+	await, wait := startEagerBuilds(buildCtx, apps, buildFn, maxParallel, overrides)
+	// Drain before the caller prints its summary so no late build output follows it.
+	defer wait()
+	defer cancel()
+	return runByNeeds(ctx, apps, maxParallel, func(worker context.Context, app config.App) error {
+		return deploy(worker, app, func(name string) buildOutcome { return await(worker, name) })
+	})
+}
+
 // startEagerBuilds launches one build goroutine per build-app immediately,
 // bounded by maxParallel and independent of the needs DAG — an image is local
 // (docker build + load into the cluster store), so it can build while the apps
@@ -25,7 +36,7 @@ type buildOutcome struct {
 // outcome (the deploy phase calls it so an unbuilt image is never applied; an
 // app with nothing to build returns a zero outcome at once), and `wait`, which
 // drains the goroutines on shutdown.
-func startEagerBuilds(ctx context.Context, apps []config.App, buildFn loop.BuildFunc, maxParallel int, overrides map[string]render.Image) (await func(string) buildOutcome, wait func()) {
+func startEagerBuilds(ctx context.Context, apps []config.App, buildFn loop.BuildFunc, maxParallel int, overrides map[string]render.Image) (await func(context.Context, string) buildOutcome, wait func()) {
 	done := make(map[string]chan struct{}, len(apps))
 	outcomes := make(map[string]buildOutcome, len(apps))
 	var mu sync.Mutex
@@ -70,15 +81,15 @@ func startEagerBuilds(ctx context.Context, apps []config.App, buildFn loop.Build
 			mu.Unlock()
 		}()
 	}
-	await = func(app string) buildOutcome {
+	await = func(worker context.Context, app string) buildOutcome {
 		ch, ok := done[app]
 		if !ok {
 			return buildOutcome{} // app has no build
 		}
 		select {
 		case <-ch:
-		case <-ctx.Done():
-			return buildOutcome{err: ctx.Err()}
+		case <-worker.Done():
+			return buildOutcome{err: worker.Err()}
 		}
 		mu.Lock()
 		defer mu.Unlock()
