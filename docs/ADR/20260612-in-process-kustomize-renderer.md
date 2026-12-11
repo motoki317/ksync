@@ -27,8 +27,7 @@ invocation:
   `MakeDefaultOptions()`. The helm `Command` is set explicitly because
   `types.EnabledPluginConfig` hardcodes a test-ism (`helmV3`).
 - Helm stays an **external binary** (kustomize itself shells out to helm for `helmCharts`
-  inflation; there is no in-process path). The devShell pins helm 4.2.0, matching argo-cd
-  master's bundle.
+  inflation; there is no in-process path). The devShell gets Helm from the nixpkgs revision in `flake.lock`.
 - **Byte-parity is enforced by a test**, not assumed: `internal/render` compares in-process
   output against `kustomize build` output for the same fixtures (skipped when the binaries are
   not on PATH).
