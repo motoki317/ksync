@@ -35,8 +35,7 @@ Each one was checked against the source code. Reopen one only with new evidence.
 - **Rendering:** kustomize with `helmCharts` inflation (`--enable-helm`, which needs the helm
   binary). One kustomization can hold many chart releases that share a local `chartHome`. Keep
   kustomize and helm versions close to the ones that ArgoCD bundles. `go.mod` pins the in-process
-  kustomize (`sigs.k8s.io/kustomize/api`). The flake's nixpkgs pins the helm and kustomize
-  binaries.
+  kustomize (`sigs.k8s.io/kustomize/api`). The flake pins the helm and kustomize binaries.
 - **Apply:** server-side apply. ksync stamps a tracking label on every resource it applies and
   prunes each app by that label. Prune must never touch a resource that ksync does not own.
 - **Context safety:** ksync runs only against a kubectl context listed in `allowedContexts`. It
