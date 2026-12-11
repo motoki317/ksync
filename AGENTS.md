@@ -20,7 +20,7 @@ choice between lean and comprehensive, ask the user.
 
 ## Non-negotiable constraints
 
-Each one was checked against the source code. Reopen one only with new evidence.
+Reopen these constraints only with new evidence.
 
 - **Long-running process with a warm cluster cache.** gitops-engine's `pkg/cache` keeps cluster
   watches open between syncs. This is the speed advantage over one-shot CLIs. Never spawn a
@@ -42,65 +42,17 @@ Each one was checked against the source code. Reopen one only with new evidence.
 - **Context safety:** ksync runs only against a kubectl context listed in `allowedContexts`. It
   never reads the kubeconfig's current-context.
 
-## Repo map
+## Where to make a change
 
-- `cmd/ksync/` — the commands. `cli.go` holds the cobra command tree and flags. `help.go` holds
-  the help text, which is the full user guide. `help_test.go` checks that each `ksync help X`
-  reference names a real topic, that exactly five topics exist, and that each `--flag` in an
-  Example exists. `main.go` holds `sync`, `watch`, `render`, and the error-to-exit-code map.
-  `diff.go`, `images.go`, `destroy.go`, and `override.go` (`--image`) hold the other commands. The
-  remaining files are helpers of these commands. For example, `gate.go` holds the watch prompt and
-  reporter, and `diagnostics.go` wires in the diagnostics. `sync`, `watch`, `destroy`, and
-  `images --live` use `signalContext`: the first Ctrl-C cancels, and the second exits at once.
-  ADRs: 20260701-cli-cobra-and-help-as-docs, 20260627-double-signal-force-quit,
-  20260625-diff-command, 20260617-images-command, 20260616-image-override,
-  20260702-watch-image-override-takeover, 20260925-app-profiles, 20261104-needs-dev-tags.
-- `internal/config` — the `ksync.yaml` model and its validation. `Select` picks apps by name or
-  profile. `SelectContext` enforces `allowedContexts`. ADRs: 20260612-app-model-and-config,
-  20260615-allowed-contexts, 20260619-context-auto-select, 20260925-app-profiles,
-  20261104-needs-dev-tags.
-- `internal/build` — source to image: docker build or a custom `command`, then the dev tag
-  `ksync-<12 hex>` from the image fingerprint. It also runs build groups and the `imageLoad`
-  command. Loads always run one at a time. A group's command runs one at a time unless the group
-  sets `parallel: true`. ADRs: 20260612-build-integration, 20260614-content-address-by-fingerprint,
-  20260613-image-load-hook, 20260617-imageload-batching, 20260614-bulk-build-groups,
-  20260630-serialize-build-groups.
-- `internal/render` — in-process kustomize (krusty) that matches `kustomize build --enable-helm
-  --load-restrictor LoadRestrictionsNone`. A test enforces byte parity with the binary. It also
-  applies post-render `patches` and injects dev tags (`SetImages`). `cmd/ksync/helmlookup.go`
-  writes the helm wrappers for live-cluster rendering. ADRs: 20260612-in-process-kustomize-renderer,
-  20260614-live-cluster-helm-render, 20260625-render-error-cleanup, 20260623-post-render-patches,
-  20260629-default-var-expansion, 20260630-client-render-per-app.
-- `internal/engine` — the gitops-engine wrapper: warm cache, apply, prune, namespace creation,
-  hooks, server-side diff, and the health gate. `Sync` retries failures until the app is healthy
-  or `--timeout` expires. `Diagnose` reports why an app is still unhealthy after a timeout or a
-  Ctrl-C of `sync`. Its live fixtures are in `testdata/diagnostics/`. ADRs:
-  20260612-gitops-engine-and-prune-safety, 20260612-sync-performance,
-  20260614-sync-loop-hook-convergence, 20260614-sync-health-gate,
-  20260614-ensure-referenced-namespaces, 20260616-hook-rerun-on-failure,
-  20260624-cr-health-override, 20260625-server-side-diff-default,
-  20260623-sync-timeout-diagnostics, 20260627-actionable-diagnostics,
-  20260709-sync-convergence-retry.
-- `internal/loop` — the `watch` event loop. Builds and deploys use separate schedulers. An image
-  builds as soon as its source changes, and its deploy waits for `needs` and for that build. The
-  first convergence runs at once. In an interactive terminal without `--auto`, the loop asks
-  before it acts on each later change. The cluster and docker are injected (`SyncFunc`,
-  `BuildFunc`), so the tests need neither. ADRs: 20260616-eager-build-ahead,
-  20260616-manual-build-gate, 20260619-refresh-open-build-prompt,
-  20261104-needs-dev-tags.
-- `internal/schedule` — the pure scheduler: debounce, one run per app at a time, a parallelism
-  limit, `needs` gating, and retry backoff. An external block lets the loop hold a deploy while
-  its image builds.
-- `internal/watch` — maps a changed path to the affected apps and build entries, finds each app's
-  input directories, and runs the recursive fsnotify watcher.
-- `internal/ui` — terminal output: the log sink, colors, the live Build → Import → Deploy block,
-  the line stream for non-terminal output, and the rebuild picker. Write committed output with
-  `ui.WriteLine` and its `ui.Section` kind. The console adds the blank line between sections, so
-  never print blank lines by hand. ADRs: 20260615-grouped-pipeline-progress,
-  20260616-committed-stage-timings, 20260618-group-total-and-deploy-line,
-  20260619-section-output-spacing, 20260619-single-view-build-picker,
-  20260701-non-terminal-log-streaming.
-- `internal/leakcheck` — the leak guard (see Conventions).
+- `cmd/ksync`: Cobra tree and flags in `cli.go`, operator manual in `help.go`. Keep the five help topics and test their references and example flags. Cluster operations (`sync`, `watch`, `destroy`, and `images --live`) use `signalContext`: cancel on the first Ctrl-C, exit on the second.
+- `internal/config`: validate `ksync.yaml`, app/profile selection and the context allowlist.
+- `internal/build`: fingerprint-based dev tags, build groups and image loading. Serialize loads; serialize a group's commands unless it sets `parallel: true`.
+- `internal/render`: krusty, patches and image injection. Keep byte parity with `kustomize build --enable-helm --load-restrictor LoadRestrictionsNone`. Live Helm wrappers belong in `cmd/ksync/helmlookup.go`.
+- `internal/engine`: warm cache, server-side diff, apply, hooks, prune, namespace creation and health retries. After a timeout or interrupted sync, verify diagnoses with the [diagnostic fixtures](testdata/diagnostics/README.md).
+- `internal/loop`: separate build and deploy schedulers. Build eagerly; deploy only after the build and `needs` are ready. Converge immediately, then prompt for interactive changes unless `--auto`. Inject `SyncFunc` and `BuildFunc` so tests need neither Docker nor Kubernetes.
+- `internal/schedule`: debounce, one run per app, parallelism, dependency gates, external build blocks and retry backoff. `internal/watch` maps recursive fsnotify events to apps and build entries.
+- `internal/ui`: terminal pipeline, non-terminal stream and rebuild picker. Use `ui.WriteLine` with a `ui.Section`; the console adds section spacing. Never print blank lines by hand.
+- `internal/leakcheck`: the leak guard described below. [Design records](docs/ADR/) explain package decisions.
 
 ## Build and test
 

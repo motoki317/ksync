@@ -25,22 +25,13 @@ check:
 leakcheck:
     go test ./internal/leakcheck/
 
-# Pre-commit gate (wired as a git pre-commit hook by the flake's git-hooks
-# integration): every commit must build; gofmt/vet and the tests (incl. the leak
-# guard) cover the rest. (Skips the slow advisory golangci-lint that `check`
-# runs, to keep per-slice commits fast.)
+# Commit gate: build, gofmt, vet and tests, including the leak guard.
 pre-commit: build
     @u="$(gofmt -l cmd internal)"; if [ -n "$u" ]; then echo "gofmt needed:"; echo "$u"; exit 1; fi
     go vet ./...
     go test ./...
 
-# Verify the Nix flake build. Wired as a git pre-commit hook that runs ONLY when a
-# commit touches dependency/flake files (see the `files` filter in flake.nix) — the
-# only changes that can break the Nix path (a stale vendorHash or a flake error).
-# That file gate is only sound because the flake sets proxyVendor, which pins
-# vendorHash to go.mod/go.sum alone (see the comment in flake.nix).
-# Slow (no cross-commit cache: the flake source hash changes every commit), so it
-# is kept off the per-commit hot path.
+# Build the flake package; the commit hook runs this for dependency and flake changes.
 nix-build:
     nix build .#ksync --no-link --print-build-logs
 
