@@ -67,5 +67,8 @@ func runByNeeds(ctx context.Context, apps []config.App, maxParallel int, fn func
 		}()
 	}
 	wg.Wait()
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
 }
