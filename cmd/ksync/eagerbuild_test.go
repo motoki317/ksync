@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/motoki317/ksync/internal/config"
@@ -47,13 +48,13 @@ func TestStartEagerBuilds_BuildsConcurrentlyIgnoringNeeds(t *testing.T) {
 	}
 
 	// BuildAll stores the tag portion of each ref (build.Tag strips the name).
-	if got := await("base"); got.err != nil || got.tags[0] != "ksync-000000000001" {
+	if got := await(t.Context(), "base"); got.err != nil || got.tags[0] != "ksync-000000000001" {
 		t.Errorf("base outcome = %+v, want the built tag", got)
 	}
-	if got := await("app"); got.err != nil || got.tags[0] != "ksync-000000000001" {
+	if got := await(t.Context(), "app"); got.err != nil || got.tags[0] != "ksync-000000000001" {
 		t.Errorf("app outcome = %+v, want the built tag", got)
 	}
-	if got := await("plain"); got.tags != nil || got.err != nil {
+	if got := await(t.Context(), "plain"); got.tags != nil || got.err != nil {
 		t.Errorf("build-less app outcome = %+v, want zero", got)
 	}
 	wait()
@@ -86,7 +87,7 @@ func TestStartEagerBuilds_SkipsOverriddenImages(t *testing.T) {
 	}
 	await, wait := startEagerBuilds(context.Background(), apps, buildFn, 4, overrides)
 
-	bo := await("shop")
+	bo := await(t.Context(), "shop")
 	if bo.err != nil {
 		t.Fatalf("shop outcome err: %v", bo.err)
 	}
@@ -96,7 +97,7 @@ func TestStartEagerBuilds_SkipsOverriddenImages(t *testing.T) {
 	if _, ok := bo.tags[1]; ok {
 		t.Errorf("shop entry 1 (img-ui) is overridden and must not be built: %+v", bo.tags)
 	}
-	if bo := await("all-ovr"); bo.tags != nil || bo.err != nil {
+	if bo := await(t.Context(), "all-ovr"); bo.tags != nil || bo.err != nil {
 		t.Errorf("all-overridden app outcome = %+v, want zero", bo)
 	}
 	wait()
@@ -116,8 +117,42 @@ func TestStartEagerBuilds_PropagatesBuildError(t *testing.T) {
 		return nil, errors.New("induced build failure")
 	}
 	await, wait := startEagerBuilds(context.Background(), apps, buildFn, 1, nil)
-	if got := await("a"); got.err == nil {
+	if got := await(t.Context(), "a"); got.err == nil {
 		t.Error("await returned no error for a failed build; the deploy would apply an unbuilt image")
 	}
 	wait()
+}
+
+func TestSiblingDeployFailureDrainsEagerBuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		apps := []config.App{{Name: "shop", Build: []config.Build{{Image: "img-shop"}}}, {Name: "api-b"}}
+		finished := make(chan struct{})
+		build := func(ctx context.Context, _ string, _ []config.Build) ([]string, error) {
+			defer close(finished)
+			select {
+			case <-ctx.Done():
+				time.Sleep(time.Second) // cancellation alone does not mean cleanup has finished
+				return nil, ctx.Err()
+			case <-time.After(time.Hour):
+				t.Error("sibling deploy failed but eager build was not canceled")
+				return nil, errors.New("build timed out")
+			}
+		}
+		failure := errors.New("deploy failed")
+		err := runWithEagerBuilds(t.Context(), apps, build, 2, nil, func(_ context.Context, app config.App, await func(string) buildOutcome) error {
+			if app.Name == "shop" {
+				return await(app.Name).err
+			}
+			synctest.Wait() // fail only once the sibling and its build are blocked
+			return failure
+		})
+		if !errors.Is(err, failure) {
+			t.Fatalf("sync error = %v, want original deploy error", err)
+		}
+		select {
+		case <-finished:
+		default:
+			t.Error("sync returned before eager build finished")
+		}
+	})
 }

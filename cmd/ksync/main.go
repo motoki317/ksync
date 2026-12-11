@@ -320,17 +320,13 @@ func runSync(path, kctx *string, prune, force, verbose, offline, clientDiff *boo
 	// each app's own build, so nothing applies an unbuilt image — but no build
 	// waits behind a deploy, so a one-time sync is never slower than the loop's
 	// startup pass (which does the same; ADR 20260616-eager-build-ahead).
-	buildCtx, buildCancel := context.WithCancel(ctx)
-	awaitBuild, waitBuilds := startEagerBuilds(buildCtx, apps, buildFn, *maxParallel, overrides)
-	defer waitBuilds()
-	defer buildCancel()
 	// signalCtx is the SIGINT/SIGTERM context; runByNeeds derives a child it cancels
 	// on the first app error. Inside the closure, ctx is that derived child (cancelled
 	// by both a user Ctrl-C and a sibling-abort), so the diagnostic gate reads the
 	// signal context directly to tell a real interrupt from a sibling-abort.
 	signalCtx := ctx
 	userInterrupted := func() bool { return signalCtx.Err() != nil }
-	err = runByNeeds(ctx, apps, *maxParallel, func(ctx context.Context, app config.App) error {
+	err = runWithEagerBuilds(ctx, apps, buildFn, *maxParallel, overrides, func(ctx context.Context, app config.App, awaitBuild func(string) buildOutcome) error {
 		bo := awaitBuild(app.Name)
 		if bo.err != nil {
 			prog.finish(app.Name, nil)
@@ -373,12 +369,6 @@ func runSync(path, kctx *string, prune, force, verbose, offline, clientDiff *boo
 		prog.finish(app.Name, &ui.CommitInfo{Summary: summary, Symbol: symbol, Above: failureLines(out, results, degraded), NameW: nameW})
 		return nil
 	})
-	// Stop and drain any eager builds still running — a failed or aborted run
-	// leaves some unfinished — before the Summary, so a late build's failure line
-	// cannot land after it. waitBuilds is wg.Wait, safe to call here and again via
-	// the defer.
-	buildCancel()
-	waitBuilds()
 	footer.Stop()
 	if multi {
 		mu.Lock()
