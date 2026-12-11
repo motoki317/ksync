@@ -7,6 +7,7 @@ import (
 )
 
 func TestColors_DisabledForNonTerminal(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	// A bytes.Buffer is not an *os.File, so color must be off and strings pass
 	// through verbatim — the property that keeps piped/redirected output clean.
 	c := NewColors(&bytes.Buffer{})
