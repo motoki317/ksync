@@ -579,6 +579,29 @@ spec:
           image: api-c:main
 `
 
+func TestRun_PartiallyOverriddenStartup(t *testing.T) {
+	app := groupApp(t, t.TempDir())
+	builder := &fakeBuilder{}
+	sink := &objectSink{}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err := Run(ctx, []config.App{app}, sink.sync, Options{
+		Build: builder.build, Overrides: map[string]render.Image{"api-b": {Name: "api-b", NewTag: "supplied-1"}},
+		Debounce: time.Millisecond, OnIdle: func(time.Duration) { cancel() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := builder.builds(); got != 1 {
+		t.Errorf("startup built %d images, want only the non-overridden entry", got)
+	}
+	imgs := sink.synced()
+	slices.Sort(imgs)
+	if !slices.Equal(imgs, []string{"api-b:supplied-1", "api-c:ksync-000000000001"}) {
+		t.Errorf("startup deployed %v, want the supplied first image and freshly built second image", imgs)
+	}
+}
+
 func TestRun_BuildGroupBatchesDirtyMembers(t *testing.T) {
 	tmp := t.TempDir()
 	app := groupApp(t, tmp)
