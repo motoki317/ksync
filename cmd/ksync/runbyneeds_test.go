@@ -92,6 +92,18 @@ func TestRunByNeeds_MaxParallelCaps(t *testing.T) {
 	}
 }
 
+func TestRunByNeeds_CanceledBeforeDispatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runByNeeds(ctx, []config.App{{Name: "shop"}}, 1, func(context.Context, config.App) error {
+		t.Error("deploy called with canceled parent")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+}
+
 // TestRunByNeeds_FirstErrorStopsDependents asserts a failed need cancels apps
 // that depend on it, and the first error is returned.
 func TestRunByNeeds_FirstErrorStopsDependents(t *testing.T) {
@@ -103,17 +115,18 @@ func TestRunByNeeds_FirstErrorStopsDependents(t *testing.T) {
 	// race (the need's done channel closes on failure too, and ctx is cancelled
 	// before that close, so both select cases are ready). It surfaced only ~1 run
 	// in 50 under -race; loop so a reintroduced regression fails reliably.
+	deployErr := errors.New("boom")
 	for i := 0; i < 500; i++ {
 		var ran sync.Map
 		err := runByNeeds(context.Background(), apps, 4, func(_ context.Context, a config.App) error {
 			ran.Store(a.Name, true)
 			if a.Name == "base" {
-				return errors.New("boom")
+				return deployErr
 			}
 			return nil
 		})
-		if err == nil {
-			t.Fatalf("iteration %d: expected error from failed base", i)
+		if !errors.Is(err, deployErr) {
+			t.Fatalf("iteration %d: got %v, want %v", i, err, deployErr)
 		}
 		if _, ok := ran.Load("app"); ok {
 			t.Fatalf("iteration %d: app ran despite its need failing", i)
