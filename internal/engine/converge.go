@@ -32,9 +32,6 @@ const (
 // failure or recovery line. UI-neutral (no gitops-engine types), like
 // ResourceStatus, so the command layer needs no engine-internal imports.
 type RetryEvent struct {
-	// Attempt is the 1-based number of the attempt that just failed. On a
-	// Recovered event it is the number of retries the recovery took.
-	Attempt int
 	// NextDelay is the backoff ksync waits before the next attempt. Zero on a
 	// Recovered event.
 	NextDelay time.Duration
@@ -45,8 +42,7 @@ type RetryEvent struct {
 	// Recovered marks the single event emitted when a sync first applies cleanly
 	// after >=1 failed attempt.
 	Recovered bool
-	// Retries is the running total of retries for this sync so far, for the
-	// Timings "(N retries)" suffix.
+	// Retries counts failed attempts in this sync, including the current failure.
 	Retries int
 }
 

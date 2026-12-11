@@ -475,11 +475,19 @@ func TestRun_GateReleaseTakesOverOverride(t *testing.T) {
 	}
 }
 
+func TestRun_OverriddenBuildRequiresBuilder(t *testing.T) {
+	app := buildApp(t, t.TempDir())
+	opts := Options{Overrides: map[string]render.Image{"api-b": {Name: "api-b", NewTag: "supplied-1"}}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := Run(ctx, []config.App{app}, (&objectSink{}).sync, opts)
+	if err == nil || !strings.Contains(err.Error(), "no build function") {
+		t.Fatalf("Run with an overridden build and no builder: got %v, want a missing build function error", err)
+	}
+}
+
 // After a fully-overridden app takes over its entry, a full resync must rebuild
-// that entry (a fresh tag, not the stale one) and must not deadlock. This guards
-// resyncAll's decision to recompute buildability from the current override state:
-// the startup `buildable` snapshot is false for a fully-overridden app, so reusing
-// it here would skip the build scheduler and gate the redeploy forever.
+// that entry (a fresh tag, not the stale one) and must not deadlock.
 func TestRun_ResyncAfterTakeoverRebuilds(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)

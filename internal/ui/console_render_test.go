@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -150,7 +151,7 @@ func TestConsole_SectionSpacing(t *testing.T) {
 		"",
 		"Finished, watching for changes",
 	}
-	if got := renderConsole(&buf); !equalLines(got, want) {
+	if got := renderConsole(&buf); !slices.Equal(got, want) {
 		t.Fatalf("convergence scrollback mismatch:\n got %#v\nwant %#v", got, want)
 	}
 
@@ -207,16 +208,4 @@ func TestConsole_NoDoubleOrLeadingBlanks(t *testing.T) {
 	if nonBlankCount(got) == 0 {
 		t.Errorf("expected committed content, got nothing")
 	}
-}
-
-func equalLines(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

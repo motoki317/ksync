@@ -13,7 +13,7 @@ import (
 // retryLine speaks to a first-time user: it names the attempt, when ksync will
 // retry, and the resource error verbatim — and never leaks engine internals.
 func TestRetryLine(t *testing.T) {
-	fail := retryLine(engine.RetryEvent{Attempt: 2, NextDelay: 2 * time.Second, Reason: `Route/team-a/main: no matches for kind "Route"`})
+	fail := retryLine(engine.RetryEvent{Retries: 2, NextDelay: 2 * time.Second, Reason: `Route/team-a/main: no matches for kind "Route"`})
 	for _, want := range []string{"attempt 2", "retrying in 2s", "no matches for kind"} {
 		if !strings.Contains(fail, want) {
 			t.Errorf("failure line %q missing %q", fail, want)
@@ -79,10 +79,10 @@ func TestDeployRetry_DedupesDistinctFailuresAndRecovers(t *testing.T) {
 
 	reasonA := `Route/team-a/main: no matches for kind "Route"`
 	reasonB := "Deployment/team-a/api: admission webhook denied"
-	onRetry(engine.RetryEvent{Attempt: 1, NextDelay: time.Second, Reason: reasonA, Retries: 1})
-	onRetry(engine.RetryEvent{Attempt: 2, NextDelay: 2 * time.Second, Reason: reasonA, Retries: 2}) // same reason: no new committed line
-	onRetry(engine.RetryEvent{Attempt: 3, NextDelay: 4 * time.Second, Reason: reasonB, Retries: 3})
-	onRetry(engine.RetryEvent{Recovered: true, Attempt: 3, Retries: 3})
+	onRetry(engine.RetryEvent{NextDelay: time.Second, Reason: reasonA, Retries: 1})
+	onRetry(engine.RetryEvent{NextDelay: 2 * time.Second, Reason: reasonA, Retries: 2}) // same reason: no new committed line
+	onRetry(engine.RetryEvent{NextDelay: 4 * time.Second, Reason: reasonB, Retries: 3})
+	onRetry(engine.RetryEvent{Recovered: true, Retries: 3})
 
 	out := buf.String()
 	if n := strings.Count(out, "apply failed"); n != 2 {

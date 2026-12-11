@@ -72,13 +72,13 @@ func retryLine(ev engine.RetryEvent) string {
 	if ev.Recovered {
 		return fmt.Sprintf("apply recovered after %d %s", ev.Retries, retryNoun(ev.Retries))
 	}
-	return fmt.Sprintf("apply failed (attempt %d, retrying in %s): %s", ev.Attempt, ev.NextDelay, ev.Reason)
+	return fmt.Sprintf("apply failed (attempt %d, retrying in %s): %s", ev.Retries, ev.NextDelay, ev.Reason)
 }
 
 // retryTail is the transient live-row countdown shown on a terminal while a retry
 // backs off.
 func retryTail(ev engine.RetryEvent) string {
-	return fmt.Sprintf("retrying after apply failure (attempt %d, next in %s)", ev.Attempt, ev.NextDelay)
+	return fmt.Sprintf("retrying after apply failure (attempt %d, next in %s)", ev.Retries, ev.NextDelay)
 }
 
 // withRetryCount appends "(N retries)" to a deploy summary when the sync retried,
