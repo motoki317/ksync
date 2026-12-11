@@ -15,7 +15,7 @@ import (
 // DependencyRoots returns the local paths outside appDir that the
 // kustomization at appDir reads at render time: a chartHome outside the root,
 // resource/component references escaping it (followed transitively through
-// referenced kustomizations), and helm values files outside it. These are the
+// referenced kustomizations), and patch or helm values files outside it. These are the
 // extra paths a watcher must observe to know when the app needs re-rendering.
 //
 // Traversal through referenced kustomizations is best-effort — a broken
@@ -63,6 +63,12 @@ func DependencyRoots(appDir string) ([]string, error) {
 					continue
 				}
 				addRoot(resolve(dir, vf))
+			}
+		}
+
+		for _, patch := range k.Patches {
+			if patch.Path != "" && !isRemote(patch.Path) {
+				addRoot(resolve(dir, patch.Path))
 			}
 		}
 

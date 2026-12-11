@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/motoki317/ksync/internal/render"
 )
 
 func TestDependencyRoots_ChartHomeOutsideRoot(t *testing.T) {
@@ -95,6 +97,8 @@ func TestDependencyRoots_RemoteRefsAreIgnored(t *testing.T) {
 resources:
   - github.com/org/repo//manifests?ref=v1.0.0
   - https://example.com/manifest.yaml
+patches:
+  - path: https://example.com/patch.yaml
 `)
 	got, err := DependencyRoots(filepath.Join(tmp, "app"))
 	if err != nil {
@@ -157,5 +161,49 @@ func write(t *testing.T, base, rel, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExternalPatchAtomicSave(t *testing.T) {
+	tmp := t.TempDir()
+	app := filepath.Join(tmp, "shop")
+	patch := filepath.Join(tmp, "shared", "patch.yaml")
+	write(t, app, "kustomization.yaml", "resources: [base]\n")
+	write(t, app, "base/kustomization.yaml", "resources: [config.yaml]\npatches:\n- path: ../../shared/patch.yaml\n")
+	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\n"
+	write(t, app, "base/config.yaml", manifest)
+	patchWith := func(value string) string { return manifest + "  labels:\n    revision: " + value + "\n" }
+	write(t, tmp, "shared/patch.yaml", patchWith("first"))
+	checkRender := func(want string) {
+		t.Helper()
+		result, err := render.New(render.Options{}).Render(app, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := result.Objects[0].GetLabels()["revision"]; got != want {
+			t.Fatalf("rendered revision = %q, want %q", got, want)
+		}
+	}
+	checkRender("first")
+	deps, err := DependencyRoots(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := append([]string{app}, deps...)
+	mapping := NewMapping([]AppRoots{{App: "shop", Roots: roots}, {App: "api-b", Roots: []string{filepath.Join(tmp, "api-b")}}})
+	if got := mapping.AffectedBy(patch); !reflect.DeepEqual(got, []string{"shop"}) {
+		t.Fatalf("patch owners = %v, want [shop]", got)
+	}
+	if got := mapping.AffectedBy(filepath.Join(tmp, "shared", "other.yaml")); len(got) != 0 {
+		t.Fatalf("sibling owners = %v, want none", got)
+	}
+	w := newTestWatcher(t, roots...)
+	for _, value := range []string{"second", "third"} {
+		write(t, tmp, "replacement", patchWith(value))
+		if err := os.Rename(filepath.Join(tmp, "replacement"), patch); err != nil {
+			t.Fatal(err)
+		}
+		expectEvent(t, w, patch)
+		checkRender(value)
 	}
 }
