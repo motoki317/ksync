@@ -606,11 +606,16 @@ func (c *Config) Select(names, profiles []string) ([]App, error) {
 	}
 	if len(names) > 0 {
 		apps := make([]App, 0, len(names))
+		seen := make(map[string]bool)
 		for _, name := range names {
+			if seen[name] {
+				continue
+			}
 			app, ok := byName[name]
 			if !ok {
 				return nil, fmt.Errorf("unknown app %q (not declared in the config)", name)
 			}
+			seen[name] = true
 			apps = append(apps, app)
 		}
 		return apps, nil
