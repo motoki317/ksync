@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
-
 	"github.com/motoki317/ksync/internal/config"
 	"github.com/motoki317/ksync/internal/engine"
 	"github.com/motoki317/ksync/internal/ui"
@@ -50,17 +48,17 @@ func runDestroy(path, kctx *string, yes *bool, timeout *time.Duration, names, pr
 	out := ui.NewColors(os.Stderr)
 	nameW := nameColWidth(apps)
 	return destroyApps(ctx, apps, *timeout,
-		func(ctx context.Context, app string, opts engine.SyncOptions) ([]common.ResourceSyncResult, error) {
+		func(ctx context.Context, app string, opts engine.SyncOptions) (engine.Outcome, error) {
 			return eng.Sync(ctx, app, nil, opts)
 		},
-		func(app string, results []common.ResourceSyncResult, took time.Duration) {
+		func(app string, results engine.Outcome, took time.Duration) {
 			printSummary(os.Stderr, out, app, results, nil, took, nameW)
 		})
 }
 
 // destroySyncFunc is the slice of engine.Sync that destroyApps needs — narrowed
 // so the destroy flow is testable without a live cluster.
-type destroySyncFunc func(ctx context.Context, app string, opts engine.SyncOptions) ([]common.ResourceSyncResult, error)
+type destroySyncFunc func(ctx context.Context, app string, opts engine.SyncOptions) (engine.Outcome, error)
 
 // destroyApps deletes each app's tracked resources by syncing it to an empty
 // target with prune, in the given order (the caller reverses needs order so a
@@ -69,7 +67,7 @@ type destroySyncFunc func(ctx context.Context, app string, opts engine.SyncOptio
 // guard. FailFast keeps it stopping at the first failure so a wedged delete (an
 // RBAC-forbidden or webhook-denied prune) is not masked by the convergence retry
 // that `sync`/`watch` use — surfacing a stuck delete at once is the point.
-func destroyApps(ctx context.Context, apps []config.App, timeout time.Duration, sync destroySyncFunc, report func(app string, results []common.ResourceSyncResult, took time.Duration)) error {
+func destroyApps(ctx context.Context, apps []config.App, timeout time.Duration, sync destroySyncFunc, report func(app string, results engine.Outcome, took time.Duration)) error {
 	for _, app := range apps {
 		syncCtx, cancel := withTimeout(ctx, timeout)
 		start := time.Now()

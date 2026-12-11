@@ -6,9 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
-
 	"github.com/motoki317/ksync/internal/config"
+	"github.com/motoki317/ksync/internal/engine"
 	"github.com/motoki317/ksync/internal/loop"
 	"github.com/motoki317/ksync/internal/ui"
 )
@@ -52,29 +51,15 @@ func appNames(apps []config.App) []string {
 	return names
 }
 
-// syncStats reduces the engine's per-object results to the apply summary
-// (applied/pruned/failed counts) that sync, watch, and destroy all report the
-// same way.
-func syncStats(results []common.ResourceSyncResult) loop.SyncStats {
-	var s loop.SyncStats
-	for _, res := range results {
-		switch res.Status {
-		case common.ResultCodePruned:
-			s.Pruned++
-		case common.ResultCodeSyncFailed:
-			s.Failed++
-		default:
-			s.Applied++
-		}
-	}
-	return s
+func syncStats(result engine.Outcome) loop.SyncStats {
+	return loop.SyncStats{Applied: result.Applied, Pruned: result.Pruned, Failed: len(result.Failures)}
 }
 
 // summaryBlock renders one app's committed sync block: the ship-emoji apply
 // line, preceded by a line per failed resource (✗) and per degraded one (⚠). It
 // is what destroy prints directly (a synced app commits the richer pipeline
 // block via ui.CommitInfo instead).
-func summaryBlock(c ui.Colors, app string, results []common.ResourceSyncResult, degraded []string, took time.Duration, nameW int) string {
+func summaryBlock(c ui.Colors, app string, results engine.Outcome, degraded []string, took time.Duration, nameW int) string {
 	var b strings.Builder
 	s := syncStats(results)
 	s.Degraded = len(degraded)
@@ -89,12 +74,10 @@ func summaryBlock(c ui.Colors, app string, results []common.ResourceSyncResult, 
 // block: a ✗ for each resource the sync failed on, and a ⚠ for each that applied
 // cleanly but is broken at runtime (CrashLoop, failed Job) — a sync success the
 // developer still needs to see. Empty on a clean sync (the common case).
-func failureLines(c ui.Colors, results []common.ResourceSyncResult, degraded []string) []string {
+func failureLines(c ui.Colors, results engine.Outcome, degraded []string) []string {
 	var lines []string
-	for _, res := range results {
-		if res.Status == common.ResultCodeSyncFailed {
-			lines = append(lines, fmt.Sprintf("  %s %s: %s", c.Red("✗"), res.ResourceKey.String(), res.Message))
-		}
+	for _, failure := range results.Failures {
+		lines = append(lines, fmt.Sprintf("  %s %s: %s", c.Red("✗"), failure.Key, failure.Message))
 	}
 	for _, line := range degraded {
 		lines = append(lines, fmt.Sprintf("  %s %s", c.Yellow("⚠"), c.Dim(line)))
@@ -104,7 +87,7 @@ func failureLines(c ui.Colors, results []common.ResourceSyncResult, degraded []s
 
 // printSummary writes one app's summary block above any live block (destroy has
 // no pipeline of its own to commit).
-func printSummary(w io.Writer, c ui.Colors, app string, results []common.ResourceSyncResult, degraded []string, took time.Duration, nameW int) {
+func printSummary(w io.Writer, c ui.Colors, app string, results engine.Outcome, degraded []string, took time.Duration, nameW int) {
 	ui.WriteLine(ui.SectionPipeline, w, summaryBlock(c, app, results, degraded, took, nameW))
 }
 

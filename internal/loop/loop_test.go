@@ -1739,3 +1739,53 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestRun_FailedConsumerTracksNewRepo(t *testing.T) {
+	tmp := t.TempDir()
+	owner := buildAppNamed(t, tmp, "team-a", "seed")
+	consumer := consumerApp(t, tmp, "api-b", "team-a")
+	manifest := filepath.Join(consumer.Path, "deployment.yaml")
+	writeFile(t, manifest, strings.ReplaceAll(consumerDeploymentYAML, "seed:manifest", "proxy:manifest"))
+	apps := []config.App{owner, consumer}
+	sinks := appObjectSinks{"team-a": {}, "api-b": {}}
+	idle := &idleRecorder{}
+	logs := &logCapture{}
+	syncFn := func(ctx context.Context, app string, objs []*unstructured.Unstructured) (SyncStats, error) {
+		stats, err := sinks.sync(ctx, app, objs)
+		if app == consumer.Name && len(sinks[app].synced()) == 2 {
+			return stats, errors.New("induced failure")
+		}
+		return stats, err
+	}
+	startTestLoop(t, apps, syncFn, Options{
+		Build: (&fakeBuilder{}).build, Debounce: 10 * time.Millisecond, RetryBase: time.Hour,
+		NeededBuilds: neededBuildsForApps(apps), OnIdle: idle.onIdle,
+		Log: funcr.New(logs.write, funcr.Options{}),
+	})
+	waitFor(t, func() bool { return idle.count() == 1 })
+	writeFile(t, manifest, consumerDeploymentYAML)
+	waitFor(t, func() bool { return logs.has("api-b: sync failed") })
+	writeFile(t, filepath.Join(owner.Build[0].Context, "main.go"), "package main // changed\n")
+	waitFor(t, func() bool { return len(sinks[consumer.Name].synced()) >= 3 })
+	if got := sinks[consumer.Name].synced(); !slices.Equal(got, []string{"proxy:manifest", "seed:ksync-000000000001", "seed:ksync-000000000002"}) {
+		t.Errorf("consumer sync attempts = %v", got)
+	}
+}
+
+func TestRejectedPatchStopsDeploy(t *testing.T) {
+	app := consumerApp(t, t.TempDir(), "api-b")
+	app.Patches = []config.Patch{{Target: config.PatchTarget{Kind: "Deployment", Name: "api-b"}, Patch: `[{"op":"test","path":"/metadata/name","value":"other"}]`}}
+	var cause error
+	rn := runner{
+		renderer: render.New(render.Options{}),
+		onError:  func(_ string, err error) { cause = err },
+		syncFn: func(context.Context, string, []*unstructured.Unstructured) (SyncStats, error) {
+			t.Fatal("rejected patch reached sync")
+			return SyncStats{}, nil
+		},
+	}
+	result := rn.runDeploy(t.Context(), app, nil, false)
+	if result.err == nil || cause != result.err {
+		t.Errorf("deploy error = %v, reported %v", result.err, cause)
+	}
+}

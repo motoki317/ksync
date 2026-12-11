@@ -103,11 +103,8 @@ func runDiff(path, kctx *string, prune, offline, clientDiff *bool, maxParallel *
 // are applied as on sync; for an un-overridden build image the current live dev
 // tag is carried forward so its per-build churn does not dominate the diff.
 func diffApp(r *render.Renderer, eng *engine.Engine, lookup func(string) (string, bool), app config.App, needed []config.BuildRef, selected map[string]bool, overrides map[string]render.Image, ownerTags map[string]map[string]string, onRender func(string, map[string]bool), prune, serverSide bool) (appDiff, error) {
-	res, err := r.Render(app.Path, app.ClientRender)
+	res, err := r.RenderApp(app, lookup)
 	if err != nil {
-		return appDiff{}, fmt.Errorf("app %s: %w", app.Name, err)
-	}
-	if err := res.ApplyPatches(app.Patches, lookup); err != nil {
 		return appDiff{}, fmt.Errorf("app %s: %w", app.Name, err)
 	}
 	// Unreferenced builds must not produce carry-forward notes. Read the

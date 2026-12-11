@@ -6,28 +6,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
-
 	"github.com/motoki317/ksync/internal/config"
+	"github.com/motoki317/ksync/internal/engine"
 	"github.com/motoki317/ksync/internal/loop"
 	"github.com/motoki317/ksync/internal/ui"
 )
 
-func synced(kind, name string, code common.ResultCode) common.ResourceSyncResult {
-	return common.ResourceSyncResult{
-		ResourceKey: kube.ResourceKey{Group: "apps", Kind: kind, Namespace: "api-b", Name: name},
-		Status:      code,
-	}
-}
-
 // A clean app prints ✓ and just the applied count.
 func TestPrintSummary_CleanIsCheckmark(t *testing.T) {
 	var b bytes.Buffer
-	results := []common.ResourceSyncResult{
-		synced("Deployment", "api", common.ResultCodeSynced),
-		synced("Service", "api", common.ResultCodeSynced),
-	}
+	results := engine.Outcome{Applied: 2}
 	printSummary(&b, ui.NewColors(&b), "shop", results, nil, 1500*time.Millisecond, 0)
 	out := b.String()
 	if !strings.Contains(out, "✓") || !strings.Contains(out, ui.IconDeploy+" shop") || !strings.Contains(out, "2 applied") {
@@ -72,7 +60,7 @@ func TestAppSyncLine_TitledAndAligned(t *testing.T) {
 // offending resource under the app line — without it counting as a sync failure.
 func TestPrintSummary_DegradedIsWarning(t *testing.T) {
 	var b bytes.Buffer
-	results := []common.ResourceSyncResult{synced("Deployment", "api", common.ResultCodeSynced)}
+	results := engine.Outcome{Applied: 1}
 	degraded := []string{"apps/Deployment/api-b/api: Degraded — progress deadline exceeded"}
 	printSummary(&b, ui.NewColors(&b), "shop", results, degraded, 0, 0)
 	out := b.String()
@@ -90,9 +78,7 @@ func TestPrintSummary_DegradedIsWarning(t *testing.T) {
 // A sync failure outranks degraded: the line is ✗.
 func TestPrintSummary_FailedIsCross(t *testing.T) {
 	var b bytes.Buffer
-	results := []common.ResourceSyncResult{
-		synced("Deployment", "api", common.ResultCodeSyncFailed),
-	}
+	results := engine.Outcome{Failures: []engine.Failure{{Key: "apps/Deployment/api-b/api"}}}
 	printSummary(&b, ui.NewColors(&b), "shop", results, nil, 0, 0)
 	if out := b.String(); !strings.Contains(out, "✗") || !strings.Contains(out, "1 failed") {
 		t.Errorf("failed summary = %q, want ✗ ... 1 failed", out)
@@ -148,5 +134,14 @@ func TestPrintPlan_ListsScope(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("plan = %q, want it to contain %q", out, want)
 		}
+	}
+}
+
+func TestMixedResultSummary(t *testing.T) {
+	var b bytes.Buffer
+	results := engine.Outcome{Applied: 2, Pruned: 1, Failures: []engine.Failure{{Key: "apps/Job/api-b/first", Message: "denied"}, {Key: "apps/Job/api-b/second", Message: "timed out"}}}
+	printSummary(&b, ui.NewColors(&b), "shop", results, nil, 0, 0)
+	if !strings.Contains(b.String(), "  ✗ apps/Job/api-b/first: denied\n  ✗ apps/Job/api-b/second: timed out\n") || !strings.Contains(b.String(), "2 applied, 1 pruned, 2 failed") {
+		t.Errorf("mixed summary: %q", b.String())
 	}
 }

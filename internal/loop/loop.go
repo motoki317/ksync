@@ -798,32 +798,20 @@ type runner struct {
 func (rn *runner) runDeploy(ctx context.Context, app config.App, images []render.Image, trackImages bool) deployResult {
 	started := time.Now()
 	result := deployResult{app: app.Name}
-	res, err := rn.renderer.Render(app.Path, app.ClientRender)
+	var observe func(string, map[string]bool)
+	if trackImages {
+		observe = func(name string, repos map[string]bool) {
+			result.referenced = repos
+			if rn.onRender != nil {
+				rn.onRender(name, repos)
+			}
+		}
+	}
+	res, err := rn.renderer.PrepareDeploy(app, rn.lookup, images, observe)
 	if err != nil {
 		rn.onError(app.Name, err)
 		result.err = err
 		return result
-	}
-	// Patches before image injection (deploy-environment fields the kustomization
-	// can't carry); SetImages must win on the built dev tag.
-	if err := res.ApplyPatches(app.Patches, rn.lookup); err != nil {
-		rn.onError(app.Name, err)
-		result.err = err
-		return result
-	}
-	if trackImages {
-		referenced := res.ReferencedRepos()
-		result.referenced = referenced
-		if rn.onRender != nil {
-			rn.onRender(app.Name, referenced)
-		}
-	}
-	if len(images) > 0 {
-		if err := res.SetImages(images); err != nil {
-			rn.onError(app.Name, err)
-			result.err = err
-			return result
-		}
 	}
 	stats, err := rn.syncFn(ctx, app.Name, res.Objects)
 	if err != nil {
