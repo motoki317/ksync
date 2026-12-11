@@ -37,13 +37,13 @@ const (
 type Colors struct{ on bool }
 
 // NewColors decides whether to colorize output for w: never when NO_COLOR is
-// set (the de-facto standard) or when w is not a terminal (pipes, files, CI).
+// non-empty or when w is not a terminal (pipes, files, CI).
 func NewColors(w io.Writer) Colors {
 	return Colors{on: colorEnabled(w)}
 }
 
 func colorEnabled(w io.Writer) bool {
-	if _, ok := os.LookupEnv("NO_COLOR"); ok {
+	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	f, ok := w.(*os.File)

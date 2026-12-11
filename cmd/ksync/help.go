@@ -377,7 +377,7 @@ cluster.
   change, and sync applies them every time.
 
 ## Output
-  NO_COLOR turns color off.`
+  Set NO_COLOR to a non-empty value to turn color off.`
 
 const hooksTopic = `ksync follows ArgoCD hook and sync-wave rules, not Helm rules. They apply to every
 rendered resource, from a chart or from plain YAML.
