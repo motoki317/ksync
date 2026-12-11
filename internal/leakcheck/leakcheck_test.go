@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -58,7 +59,10 @@ func TestRepoFilesDoNotLeakLocalNames(t *testing.T) {
 		t.Skip("git unavailable")
 	}
 
-	forbidden := collectForbidden(root)
+	forbidden, err := collectForbidden(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(forbidden) == 0 {
 		t.Skip("no local identifiers present (no kubeconfig names, no .leakcheck) — nothing to guard")
 	}
@@ -83,7 +87,7 @@ func TestRepoFilesDoNotLeakLocalNames(t *testing.T) {
 // collectForbidden builds the denylist from the local kubeconfig (context/cluster/auth names,
 // each context's namespace, ARN account IDs + resource names) plus the optional gitignored
 // `.leakcheck` file and KSYNC_LEAKCHECK_EXTRA env var.
-func collectForbidden(root string) []string {
+func collectForbidden(root string) ([]string, error) {
 	set := map[string]bool{}
 
 	add := func(name string) {
@@ -118,7 +122,11 @@ func collectForbidden(root string) []string {
 		}
 	}
 
-	for _, tok := range readDenylist(root) {
+	tokens, err := readDenylist(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, tok := range tokens {
 		if !allowlist[strings.ToLower(tok)] {
 			set[tok] = true // explicit: used verbatim, no length filter
 		}
@@ -129,7 +137,7 @@ func collectForbidden(root string) []string {
 		out = append(out, tok)
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 func addToken(set map[string]bool, tok string, isAccountID bool) {
@@ -145,16 +153,23 @@ func addToken(set map[string]bool, tok string, isAccountID bool) {
 
 // readDenylist reads extra forbidden tokens an operator lists for product/service names that a
 // kubeconfig can't surface. The file is gitignored; one token per line, '#' comments allowed.
-func readDenylist(root string) []string {
+func readDenylist(root string) ([]string, error) {
 	var toks []string
 	if env := os.Getenv("KSYNC_LEAKCHECK_EXTRA"); env != "" {
 		toks = append(toks, strings.FieldsFunc(env, func(r rune) bool {
 			return r == ',' || r == ' ' || r == '\t' || r == '\n'
 		})...)
 	}
-	f, err := os.Open(filepath.Join(root, ".leakcheck"))
+	path := filepath.Join(root, ".leakcheck")
+	f, err := os.Open(path)
 	if err != nil {
-		return toks
+		if os.IsNotExist(err) {
+			// A dangling symlink is a configured denylist, not an absent one.
+			if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
+				return toks, nil
+			}
+		}
+		return nil, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -165,7 +180,10 @@ func readDenylist(root string) []string {
 		}
 		toks = append(toks, line)
 	}
-	return toks
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return toks, nil
 }
 
 // gitGrep returns the repo files containing token (case-insensitive, literal). `--untracked`
@@ -207,5 +225,37 @@ func repoRoot() (string, error) {
 			return "", fmt.Errorf("go.mod not found above %s", filepath.Dir(file))
 		}
 		dir = parent
+	}
+}
+
+func TestCollectForbidden(t *testing.T) {
+	t.Setenv("KUBECONFIG", os.DevNull)
+	t.Setenv("KSYNC_LEAKCHECK_EXTRA", "env-token")
+	for _, tc := range []struct {
+		name  string
+		setup func(string) error
+		want  []string
+	}{
+		{"missing", nil, []string{"env-token"}},
+		{"valid", func(p string) error { return os.WriteFile(p, []byte("# ignored\n\n file-token \n"), 0600) }, []string{"env-token", "file-token"}},
+		{"directory", func(p string) error { return os.Mkdir(p, 0700) }, nil},
+		{"partial", func(p string) error {
+			return os.WriteFile(p, []byte("first-token\n#"+strings.Repeat("x", bufio.MaxScanTokenSize)+"\nlast-token"), 0600)
+		}, nil},
+		{"symlink loop", func(p string) error { return os.Symlink(p, p) }, nil},
+		{"dangling symlink", func(p string) error { return os.Symlink("missing-target", p) }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.setup != nil {
+				if err := tc.setup(filepath.Join(root, ".leakcheck")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := collectForbidden(root)
+			if (err != nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
+				t.Fatalf("collectForbidden() = %v, %v; want %v, error=%t", got, err, tc.want, tc.want == nil)
+			}
+		})
 	}
 }
