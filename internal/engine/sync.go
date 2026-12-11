@@ -173,7 +173,11 @@ func refusesEmptyPrune(targetLen, liveLen int, opts SyncOptions) bool {
 // with ArgoCD semantics: server-side apply, hook phases and waves from the
 // resource annotations, health-gated PostSync, and tracking-label-scoped
 // prune.
-func (e *Engine) Sync(ctx context.Context, app string, resources []*unstructured.Unstructured, opts SyncOptions) ([]common.ResourceSyncResult, error) {
+func (e *Engine) Sync(ctx context.Context, app string, resources []*unstructured.Unstructured, opts SyncOptions) (Outcome, error) {
+	return syncOutcome(e.sync(ctx, app, resources, opts))
+}
+
+func (e *Engine) sync(ctx context.Context, app string, resources []*unstructured.Unstructured, opts SyncOptions) ([]common.ResourceSyncResult, error) {
 	target := StampTracking(app, resources)
 	isManaged := appManaged(app)
 

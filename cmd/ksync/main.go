@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -157,13 +156,8 @@ func runRender(path, kctx *string, offline *bool, maxParallel *int, names, profi
 	// Render and serialize concurrently — each is independent, and both the
 	// per-chart helm dry-runs and the YAML marshal are the per-app cost.
 	yamls, err := renderConcurrently(apps, *maxParallel, func(app config.App) ([]byte, error) {
-		res, err := r.Render(app.Path, app.ClientRender)
+		res, err := r.RenderApp(app, lookup)
 		if err != nil {
-			return nil, fmt.Errorf("app %s: %w", app.Name, err)
-		}
-		// Apply patches so `render` shows what sync deploys (env-dependent when a
-		// patch value uses ${VAR}).
-		if err := res.ApplyPatches(app.Patches, lookup); err != nil {
 			return nil, fmt.Errorf("app %s: %w", app.Name, err)
 		}
 		yml, err := res.YAML()
@@ -416,23 +410,10 @@ func syncImages(app config.App, tags map[int]string, needed []config.BuildRef, n
 
 // The deploy row lands in the app's pipeline. The caller commits it after tallying,
 // so the live footer's count tracks the committed lines.
-func deployApp(ctx context.Context, r *render.Renderer, eng *engine.Engine, prog *progress, app config.App, images []render.Image, lookup func(string) (string, bool), onRender func(string, map[string]bool), prune, force, serverSide bool, timeout time.Duration, userInterrupted func() bool) ([]common.ResourceSyncResult, []string, error) {
-	res, err := r.Render(app.Path, app.ClientRender)
+func deployApp(ctx context.Context, r *render.Renderer, eng *engine.Engine, prog *progress, app config.App, images []render.Image, lookup func(string) (string, bool), onRender func(string, map[string]bool), prune, force, serverSide bool, timeout time.Duration, userInterrupted func() bool) (engine.Outcome, []string, error) {
+	res, err := r.PrepareDeploy(app, lookup, images, onRender)
 	if err != nil {
-		return nil, nil, fmt.Errorf("app %s: %w", app.Name, err)
-	}
-	// Patches before image injection: a patch guards the committed manifest shape,
-	// and SetImages must win on the dev tag and the Always→IfNotPresent fix.
-	if err := res.ApplyPatches(app.Patches, lookup); err != nil {
-		return nil, nil, fmt.Errorf("app %s: %w", app.Name, err)
-	}
-	if onRender != nil {
-		onRender(app.Name, res.ReferencedRepos())
-	}
-	if len(images) > 0 {
-		if err := res.SetImages(images); err != nil {
-			return nil, nil, fmt.Errorf("app %s: %w", app.Name, err)
-		}
+		return engine.Outcome{}, nil, fmt.Errorf("app %s: %w", app.Name, err)
 	}
 	deploy := prog.pipeline(app.Name).Deploy()
 	deploy.Start()
@@ -447,7 +428,7 @@ func deployApp(ctx context.Context, r *render.Renderer, eng *engine.Engine, prog
 		// this app, but userInterrupted is false then, so an aborted-but-progressing
 		// app stays quiet while the failed sibling reports its own error.
 		reportSyncDiagnostics(eng, prog.w, prog.colors, app.Name, app.Namespace, res.Objects, err, userInterrupted())
-		return nil, nil, fmt.Errorf("app %s: %w", app.Name, err)
+		return engine.Outcome{}, nil, fmt.Errorf("app %s: %w", app.Name, err)
 	}
 	return results, eng.AppDegraded(app.Name, app.Namespace, res.Objects), nil
 }

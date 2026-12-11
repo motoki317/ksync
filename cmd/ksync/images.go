@@ -64,13 +64,8 @@ func runImages(path, kctx *string, live, offline *bool, maxParallel *int, names,
 		namespaces []string
 	}
 	rendered, err := renderConcurrently(apps, *maxParallel, func(app config.App) (appResult, error) {
-		res, err := r.Render(app.Path, app.ClientRender)
+		res, err := r.RenderApp(app, lookup)
 		if err != nil {
-			return appResult{}, fmt.Errorf("app %s: %w", app.Name, err)
-		}
-		// A patch could change an image ref, so apply before reading the image set
-		// — otherwise `images` would report a ref sync does not deploy.
-		if err := res.ApplyPatches(app.Patches, lookup); err != nil {
 			return appResult{}, fmt.Errorf("app %s: %w", app.Name, err)
 		}
 		ns := map[string]struct{}{}

@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
-
 	"github.com/motoki317/ksync/internal/config"
 	"github.com/motoki317/ksync/internal/engine"
 )
@@ -22,13 +20,13 @@ func TestDestroyApps_PrunesEachWithAllowEmptyInOrder(t *testing.T) {
 	apps := []config.App{{Name: "api-b"}, {Name: "db"}} // caller-supplied deletion order
 	var order []string
 	var opts []engine.SyncOptions
-	sync := func(_ context.Context, app string, o engine.SyncOptions) ([]common.ResourceSyncResult, error) {
+	sync := func(_ context.Context, app string, o engine.SyncOptions) (engine.Outcome, error) {
 		order = append(order, app)
 		opts = append(opts, o)
-		return nil, nil
+		return engine.Outcome{}, nil
 	}
 	var reported []string
-	report := func(app string, _ []common.ResourceSyncResult, _ time.Duration) {
+	report := func(app string, _ engine.Outcome, _ time.Duration) {
 		reported = append(reported, app)
 	}
 	if err := destroyApps(context.Background(), apps, 0, sync, report); err != nil {
@@ -52,11 +50,11 @@ func TestDestroyApps_PrunesEachWithAllowEmptyInOrder(t *testing.T) {
 func TestDestroyApps_StopsAndNamesAppOnError(t *testing.T) {
 	apps := []config.App{{Name: "api-b"}, {Name: "db"}}
 	calls := 0
-	sync := func(_ context.Context, _ string, _ engine.SyncOptions) ([]common.ResourceSyncResult, error) {
+	sync := func(_ context.Context, _ string, _ engine.SyncOptions) (engine.Outcome, error) {
 		calls++
-		return nil, errors.New("boom")
+		return engine.Outcome{}, errors.New("boom")
 	}
-	err := destroyApps(context.Background(), apps, 0, sync, func(string, []common.ResourceSyncResult, time.Duration) {})
+	err := destroyApps(context.Background(), apps, 0, sync, func(string, engine.Outcome, time.Duration) {})
 	if err == nil {
 		t.Fatal("destroyApps succeeded, want an error")
 	}
