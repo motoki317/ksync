@@ -125,7 +125,6 @@ type watchReporter struct {
 	prog  *progress
 	total int
 	nameW int
-	multi bool // frame with a Plan/footer/Summary (more than one app)
 
 	mu       sync.Mutex
 	synced   int            // apps synced in the current batch
@@ -140,8 +139,8 @@ type watchReporter struct {
 // footer; each app's build streams its log live and commits its result line, so a
 // long-building app shows progress without any pinned block.
 func startWatchReporter(w io.Writer, out ui.Colors, log logr.Logger, prog *progress, apps []config.App, kubeContext string) *watchReporter {
-	r := &watchReporter{w: w, out: out, log: log, prog: prog, total: len(apps), nameW: nameColWidth(apps), multi: len(apps) > 1, started: time.Now()}
-	if !r.multi {
+	r := &watchReporter{w: w, out: out, log: log, prog: prog, total: len(apps), nameW: nameColWidth(apps), started: time.Now()}
+	if r.total <= 1 {
 		return r
 	}
 	printPlan(w, out, apps, kubeContext)
@@ -190,7 +189,7 @@ func (r *watchReporter) onIdle(took time.Duration) {
 	// it is captured but not printed); print the slowest-first recap after the
 	// Summary only for a multi-app batch.
 	timings := r.prog.takeTimings()
-	if r.multi {
+	if r.total > 1 {
 		printSummaryBlock(r.w, summaryLines(r.out, r.total, synced, agg, degraded, took, true))
 		printTimings(r.w, r.out, timings)
 	}

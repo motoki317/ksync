@@ -34,6 +34,18 @@ type Builder struct {
 	KubeContext string
 }
 
+func (bd *Builder) commandIO() (ExecFunc, io.Writer) {
+	execFn := bd.Exec
+	if execFn == nil {
+		execFn = runProcess
+	}
+	out := bd.Output
+	if out == nil {
+		out = os.Stderr
+	}
+	return execFn, out
+}
+
 // tempTag is where command builds must leave their result ($KSYNC_IMAGE); the
 // content-addressed tag replaces it immediately after, so the temp tag always
 // points at the latest command-build output.
@@ -44,14 +56,7 @@ const tempTag = "ksync-build"
 // docker layer cache and yield the same fingerprint, hence the same ref — a
 // no-change rebuild causes no manifest change and no rollout.
 func (bd *Builder) Build(ctx context.Context, b config.Build) (string, error) {
-	execFn := bd.Exec
-	if execFn == nil {
-		execFn = runProcess
-	}
-	out := bd.Output
-	if out == nil {
-		out = os.Stderr
-	}
+	execFn, out := bd.commandIO()
 
 	tmpRef := b.Image + ":" + tempTag
 	if b.Command == "" {
@@ -86,14 +91,7 @@ func (bd *Builder) BuildGroup(ctx context.Context, command string, builds []conf
 	if len(builds) == 0 {
 		return nil, nil
 	}
-	execFn := bd.Exec
-	if execFn == nil {
-		execFn = runProcess
-	}
-	out := bd.Output
-	if out == nil {
-		out = os.Stderr
-	}
+	execFn, out := bd.commandIO()
 
 	dir := builds[0].Context
 	tmpRefs := make([]string, len(builds))

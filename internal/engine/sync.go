@@ -397,7 +397,7 @@ converge:
 			recovered = false // a new failure; a following success re-announces recovery
 			delay := conv.fail(failedResultKeys(results), reason)
 			if opts.OnRetry != nil {
-				opts.OnRetry(RetryEvent{Attempt: conv.retries, NextDelay: delay, Reason: reason, Retries: conv.retries})
+				opts.OnRetry(RetryEvent{NextDelay: delay, Reason: reason, Retries: conv.retries})
 			}
 			results = stripFailedResults(results)
 			phase, message = common.OperationRunning, ""
@@ -414,7 +414,7 @@ converge:
 		if !recovered && conv.retries > 0 {
 			recovered = true
 			if opts.OnRetry != nil {
-				opts.OnRetry(RetryEvent{Recovered: true, Attempt: conv.retries, Retries: conv.retries})
+				opts.OnRetry(RetryEvent{Recovered: true, Retries: conv.retries})
 			}
 		}
 
@@ -545,12 +545,6 @@ func pending(target []*unstructured.Unstructured, lives map[kube.ResourceKey]*un
 	}
 	sortStatuses(out)
 	return out
-}
-
-// pendingLines formats the pending statuses as their detail lines — kept as the
-// unit-test seam for the gate rule (the strings are what TestPendingLines reads).
-func pendingLines(target []*unstructured.Unstructured, lives map[kube.ResourceKey]*unstructured.Unstructured) []string {
-	return statusLines(pending(target, lives))
 }
 
 // unhealthyStatus returns the ResourceStatus for a live object whose health is

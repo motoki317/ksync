@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestProgressTakeTimings_SortsSlowestFirst(t *testing.T) {
 	}
 	got := prog.takeTimings()
 	order := []string{got[0].line, got[1].line, got[2].line}
-	if want := []string{"api", "shop", "db"}; !equalStrings(order, want) {
+	if want := []string{"api", "shop", "db"}; !slices.Equal(order, want) {
 		t.Errorf("recap should be slowest-first, got %v want %v", order, want)
 	}
 }
@@ -64,16 +65,4 @@ func TestPrintTimings_TitlesAndSkipsEmpty(t *testing.T) {
 	if out := buf.String(); !strings.Contains(out, "Timings") || !strings.Contains(out, "api") {
 		t.Errorf("printTimings should title the recap and list the entry, got %q", out)
 	}
-}
-
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

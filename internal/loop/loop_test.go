@@ -475,11 +475,19 @@ func TestRun_GateReleaseTakesOverOverride(t *testing.T) {
 	}
 }
 
+func TestRun_OverriddenBuildRequiresBuilder(t *testing.T) {
+	app := buildApp(t, t.TempDir())
+	opts := Options{Overrides: map[string]render.Image{"api-b": {Name: "api-b", NewTag: "supplied-1"}}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := Run(ctx, []config.App{app}, (&objectSink{}).sync, opts)
+	if err == nil || !strings.Contains(err.Error(), "no build function") {
+		t.Fatalf("Run with an overridden build and no builder: got %v, want a missing build function error", err)
+	}
+}
+
 // After a fully-overridden app takes over its entry, a full resync must rebuild
-// that entry (a fresh tag, not the stale one) and must not deadlock. This guards
-// resyncAll's decision to recompute buildability from the current override state:
-// the startup `buildable` snapshot is false for a fully-overridden app, so reusing
-// it here would skip the build scheduler and gate the redeploy forever.
+// that entry (a fresh tag, not the stale one) and must not deadlock.
 func TestRun_ResyncAfterTakeoverRebuilds(t *testing.T) {
 	tmp := t.TempDir()
 	app := buildApp(t, tmp)
@@ -570,6 +578,29 @@ spec:
         - name: api
           image: api-c:main
 `
+
+func TestRun_PartiallyOverriddenStartup(t *testing.T) {
+	app := groupApp(t, t.TempDir())
+	builder := &fakeBuilder{}
+	sink := &objectSink{}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err := Run(ctx, []config.App{app}, sink.sync, Options{
+		Build: builder.build, Overrides: map[string]render.Image{"api-b": {Name: "api-b", NewTag: "supplied-1"}},
+		Debounce: time.Millisecond, OnIdle: func(time.Duration) { cancel() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := builder.builds(); got != 1 {
+		t.Errorf("startup built %d images, want only the non-overridden entry", got)
+	}
+	imgs := sink.synced()
+	slices.Sort(imgs)
+	if !slices.Equal(imgs, []string{"api-b:supplied-1", "api-c:ksync-000000000001"}) {
+		t.Errorf("startup deployed %v, want the supplied first image and freshly built second image", imgs)
+	}
+}
 
 func TestRun_BuildGroupBatchesDirtyMembers(t *testing.T) {
 	tmp := t.TempDir()

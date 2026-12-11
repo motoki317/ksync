@@ -41,7 +41,7 @@ func TestPendingLines_GatesOnTargetHealthAndPresence(t *testing.T) {
 	}
 	target := []*unstructured.Unstructured{healthy, progressing, settings, missing}
 
-	got := pendingLines(target, lives)
+	got := statusLines(pending(target, lives))
 	if len(got) != 2 {
 		t.Fatalf("pendingLines = %v, want exactly the Progressing and the not-yet-created", got)
 	}
@@ -60,7 +60,7 @@ func TestPendingLines_ExcludesHooks(t *testing.T) {
 	hook := hookPod("api-b", "postsync-job", "Succeeded")
 	// The hook is NOT in lives (deleted after running) and the target carries
 	// only the hook — an empty result proves it does not hold the gate open.
-	got := pendingLines([]*unstructured.Unstructured{hook}, map[kube.ResourceKey]*unstructured.Unstructured{})
+	got := statusLines(pending([]*unstructured.Unstructured{hook}, map[kube.ResourceKey]*unstructured.Unstructured{}))
 	if len(got) != 0 {
 		t.Errorf("pendingLines = %v, want none (hooks are excluded from the gate)", got)
 	}
@@ -128,7 +128,7 @@ func TestPendingLines_EmptyWhenAllHealthy(t *testing.T) {
 		kube.GetResourceKey(a): a,
 		kube.GetResourceKey(b): b,
 	}
-	if got := pendingLines([]*unstructured.Unstructured{a, b}, lives); len(got) != 0 {
+	if got := statusLines(pending([]*unstructured.Unstructured{a, b}, lives)); len(got) != 0 {
 		t.Errorf("pendingLines = %v, want none (all healthy/no-health)", got)
 	}
 }

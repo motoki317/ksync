@@ -11,6 +11,27 @@ import (
 	"github.com/motoki317/ksync/internal/render"
 )
 
+const helmWrapperStart = `#!/bin/sh
+if [ -n "$KSYNC_HELM_UNAVAILABLE" ]; then
+	echo "ksync: cannot render helm charts: $KSYNC_HELM_UNAVAILABLE" >&2
+	echo "ksync: install helm and ensure the cluster is reachable, or pass --offline-render" >&2
+	exit 1
+fi
+if [ "$1" = "template" ]; then
+	shift
+`
+
+const helmWrapperEnd = `	[ -n "$KSYNC_KUBE_VERSION" ] && set -- "$@" --kube-version "$KSYNC_KUBE_VERSION"
+	if [ -n "$KSYNC_API_VERSIONS" ] && [ -f "$KSYNC_API_VERSIONS" ]; then
+		while IFS= read -r v; do
+			[ -n "$v" ] && set -- "$@" --api-versions "$v"
+		done < "$KSYNC_API_VERSIONS"
+	fi
+	exec "$KSYNC_HELM" template "$@"
+fi
+exec "$KSYNC_HELM" "$@"
+`
+
 // helmLookupWrapper is a drop-in `helm` shim handed to kustomize's helmCharts
 // inflation. For `template` it adds the flags that make `lookup` resolve against
 // the live cluster; every other helm subcommand (version, pull, …) passes
@@ -42,25 +63,8 @@ import (
 // KSYNC_HELM_UNAVAILABLE defers the "helm missing or cluster unreachable" error
 // to the moment kustomize actually inflates a chart: a pure-kustomize app never
 // execs this wrapper, so it renders with neither helm nor a reachable cluster.
-const helmLookupWrapper = `#!/bin/sh
-if [ -n "$KSYNC_HELM_UNAVAILABLE" ]; then
-	echo "ksync: cannot render helm charts: $KSYNC_HELM_UNAVAILABLE" >&2
-	echo "ksync: install helm and ensure the cluster is reachable, or pass --offline-render" >&2
-	exit 1
-fi
-if [ "$1" = "template" ]; then
-	shift
-	set -- "$@" --dry-run=server --take-ownership --kube-context "$KSYNC_KUBE_CONTEXT"
-	[ -n "$KSYNC_KUBE_VERSION" ] && set -- "$@" --kube-version "$KSYNC_KUBE_VERSION"
-	if [ -n "$KSYNC_API_VERSIONS" ] && [ -f "$KSYNC_API_VERSIONS" ]; then
-		while IFS= read -r v; do
-			[ -n "$v" ] && set -- "$@" --api-versions "$v"
-		done < "$KSYNC_API_VERSIONS"
-	fi
-	exec "$KSYNC_HELM" template "$@"
-fi
-exec "$KSYNC_HELM" "$@"
-`
+const helmLookupWrapper = helmWrapperStart + `	set -- "$@" --dry-run=server --take-ownership --kube-context "$KSYNC_KUBE_CONTEXT"
+` + helmWrapperEnd
 
 // helmNoLookupWrapper is the wrapper for an app rendered with `clientRender:
 // true`: the lookup wrapper minus `--dry-run=server --take-ownership
@@ -75,24 +79,7 @@ exec "$KSYNC_HELM" "$@"
 // A separate file, not the lookup wrapper toggled by an env var: app renders run
 // concurrently and share this process's env, so a per-render env toggle would
 // race. The choice of wrapper is made by which path kustomize is handed.
-const helmNoLookupWrapper = `#!/bin/sh
-if [ -n "$KSYNC_HELM_UNAVAILABLE" ]; then
-	echo "ksync: cannot render helm charts: $KSYNC_HELM_UNAVAILABLE" >&2
-	echo "ksync: install helm and ensure the cluster is reachable, or pass --offline-render" >&2
-	exit 1
-fi
-if [ "$1" = "template" ]; then
-	shift
-	[ -n "$KSYNC_KUBE_VERSION" ] && set -- "$@" --kube-version "$KSYNC_KUBE_VERSION"
-	if [ -n "$KSYNC_API_VERSIONS" ] && [ -f "$KSYNC_API_VERSIONS" ]; then
-		while IFS= read -r v; do
-			[ -n "$v" ] && set -- "$@" --api-versions "$v"
-		done < "$KSYNC_API_VERSIONS"
-	fi
-	exec "$KSYNC_HELM" template "$@"
-fi
-exec "$KSYNC_HELM" "$@"
-`
+const helmNoLookupWrapper = helmWrapperStart + helmWrapperEnd
 
 // setupHelm writes both helm wrappers — the default lookup wrapper and the
 // no-lookup wrapper (clientRender) — to a temp dir, points ksync's env at the

@@ -389,40 +389,23 @@ func TestApp_BuildBatches(t *testing.T) {
 	// its first member's position.
 	got := app.BuildBatches([]int{0, 1, 2, 3, 4})
 	want := [][]int{{0}, {1, 3, 4}, {2}}
-	if !equalBatches(got, want) {
+	if !slices.EqualFunc(got, want, slices.Equal[[]int]) {
 		t.Errorf("BuildBatches(all) = %v, want %v", got, want)
 	}
 
 	// Only some group members dirty: the batch carries just those.
 	got = app.BuildBatches([]int{3, 4})
 	want = [][]int{{3, 4}}
-	if !equalBatches(got, want) {
+	if !slices.EqualFunc(got, want, slices.Equal[[]int]) {
 		t.Errorf("BuildBatches(partial group) = %v, want %v", got, want)
 	}
 
 	// A single ungrouped entry.
 	got = app.BuildBatches([]int{2})
 	want = [][]int{{2}}
-	if !equalBatches(got, want) {
+	if !slices.EqualFunc(got, want, slices.Equal[[]int]) {
 		t.Errorf("BuildBatches(single) = %v, want %v", got, want)
 	}
-}
-
-func equalBatches(a, b [][]int) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if len(a[i]) != len(b[i]) {
-			return false
-		}
-		for j := range a[i] {
-			if a[i][j] != b[i][j] {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func TestParse_BuildImageWithRegistryPortIsValid(t *testing.T) {
@@ -1132,15 +1115,7 @@ func TestSortByNeeds_BreaksTiesByDeclarationOrder(t *testing.T) {
 }
 
 func sameOrder(apps []App, want ...string) bool {
-	if len(apps) != len(want) {
-		return false
-	}
-	for i, a := range apps {
-		if a.Name != want[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(names(apps), want)
 }
 
 func names(apps []App) []string {

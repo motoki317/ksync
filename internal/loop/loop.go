@@ -102,7 +102,6 @@ type Options struct {
 	Debounce    time.Duration // default 200ms
 	MaxParallel int           // 0 = no limit (matches schedule.Options)
 	RetryBase   time.Duration // default 1s
-	RetryMax    time.Duration // default 2m
 	Render      render.Options
 	// WorkDir is the config file's directory, the value of the ${KSYNC_WORKDIR}
 	// anchor when expanding an app's patch values (see config.Patch).
@@ -160,9 +159,6 @@ func (o *Options) applyDefaults() {
 	if o.RetryBase <= 0 {
 		o.RetryBase = time.Second
 	}
-	if o.RetryMax <= 0 {
-		o.RetryMax = 2 * time.Minute
-	}
 	if o.Log.GetSink() == nil {
 		o.Log = logr.Discard()
 	}
@@ -199,24 +195,16 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 	byName := make(map[string]config.App, len(apps))
 	scheduleApps := make([]schedule.App, len(apps)) // deploy phase: needs-gated
 	var buildApps []schedule.App                    // build phase: no needs edges
-	hasBuild := make(map[string]bool, len(apps))    // apps with ≥1 build entry (some may be overridden)
-	buildable := make(map[string]bool, len(apps))   // apps with ≥1 entry to build at startup (not overridden)
 	for i, a := range apps {
 		byName[a.Name] = a
 		scheduleApps[i] = schedule.App{Name: a.Name, Needs: a.Needs}
-		for j := range a.Build {
-			hasBuild[a.Name] = true
-			if _, ov := opts.Overrides[a.Build[j].Image]; !ov {
-				buildable[a.Name] = true
-			}
-		}
 		// Register every build-declaring app in the build scheduler, even one whose
 		// every entry is currently overridden: a later takeover (a source edit that
 		// drops the override) rebuilds it locally, and MarkDirty on an unregistered
 		// app is a silent no-op — which would gate that app's deploy forever, waiting
 		// on a build that never schedules. For the same reason a build func is
 		// required whenever an app declares builds, overridden or not.
-		if hasBuild[a.Name] {
+		if len(a.Build) > 0 {
 			if opts.Build == nil {
 				return fmt.Errorf("app %s declares builds but no build function is configured", a.Name)
 			}
@@ -320,7 +308,7 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 		Debounce:    opts.Debounce,
 		MaxParallel: opts.MaxParallel,
 		RetryBase:   opts.RetryBase,
-		RetryMax:    opts.RetryMax,
+		RetryMax:    2 * time.Minute,
 	}
 	// Two schedulers run the two phases independently. buildSched has no `needs`
 	// edges: an image is pure-local (docker build + load into the cluster store),
@@ -333,11 +321,8 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 	buildSched := schedule.New(schedOpts, buildApps)
 	deploySched := schedule.New(schedOpts, scheduleApps)
 
-	// building tracks apps with a build goroutine in flight; together with any
-	// still-dirty build entry it is the deploy's external gate.
-	building := make(map[string]bool, len(apps))
 	buildPending := func(app string) bool {
-		if building[app] {
+		if buildSched.Running(app) {
 			return true
 		}
 		for j := range builds[app] {
@@ -354,7 +339,7 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 		// Every app deploys once at startup to converge the cluster; a build-app's
 		// deploy waits on the external gate until its startup build completes.
 		deploySched.MarkDirty(a.Name, now)
-		if buildable[a.Name] {
+		if buildPending(a.Name) {
 			buildSched.MarkDirty(a.Name, now)
 		}
 	}
@@ -365,11 +350,7 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 	// missed edit may have been a build source, so redeploying alone would ship the
 	// stale tag. An overridden entry is left untouched — takeover is triggered only
 	// by a real source change, never by a resync — so a resync just redeploys the
-	// override. Whether to dirty the build scheduler is recomputed here from the
-	// current override state rather than the startup snapshot, because takeover
-	// changes an entry's override at runtime: an app that has since taken over an
-	// entry must rebuild it on resync, and one still fully overridden must not
-	// schedule a build (which would gate its deploy on a rebuild that never comes).
+	// override. An entry taken over since startup must rebuild on resync.
 	resyncAll := func(now time.Time) {
 		for _, a := range apps {
 			anyBuild := false
@@ -512,7 +493,6 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 					states[j].dirty = false
 				}
 			}
-			building[name] = true
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -699,7 +679,6 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 			resyncAll(time.Now())
 		case r := <-buildResults:
 			now := time.Now()
-			building[r.app] = false
 			states := builds[r.app]
 			// Tags from successful batches stick; failed entries re-dirty so the
 			// build scheduler retries them (the deploy stays gated meanwhile).
@@ -730,8 +709,8 @@ func Run(ctx context.Context, apps []config.App, syncFn SyncFunc, opts Options) 
 			if r.referenced != nil {
 				referenced[r.app] = r.referenced
 			}
-			attempts, retryIn := deploySched.Finish(r.app, r.ok, time.Now())
-			if !r.ok {
+			attempts, retryIn := deploySched.Finish(r.app, r.err == nil, time.Now())
+			if r.err != nil {
 				// The whole app failed and the scheduler queued a retry: announce it
 				// with the attempt number and backoff so a silent failure is visible,
 				// keeping the error text on the line for grep-ability.
@@ -779,7 +758,6 @@ type buildResult struct {
 // Finish as the retry line — runDeploy does not log it, so it is not doubled.
 type deployResult struct {
 	app        string
-	ok         bool
 	err        error
 	referenced map[string]bool
 }
@@ -854,7 +832,6 @@ func (rn *runner) runDeploy(ctx context.Context, app config.App, images []render
 		return result
 	}
 	rn.reportSync(app.Name, stats, time.Since(started))
-	result.ok = true
 	return result
 }
 
