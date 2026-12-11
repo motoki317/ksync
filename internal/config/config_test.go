@@ -1007,7 +1007,7 @@ func TestSelect_EmptyNamesMeansAllApps(t *testing.T) {
 
 func TestSelect_ReturnsNamedAppsInRequestOrder(t *testing.T) {
 	cfg := &Config{Apps: []App{{Name: "db"}, {Name: "api-b"}, {Name: "shop"}}}
-	apps, err := cfg.Select([]string{"shop", "db"}, nil)
+	apps, err := cfg.Select([]string{"shop", "db", "shop"}, nil)
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
@@ -1018,7 +1018,7 @@ func TestSelect_ReturnsNamedAppsInRequestOrder(t *testing.T) {
 
 func TestSelect_RejectsUnknownName(t *testing.T) {
 	cfg := &Config{Apps: []App{{Name: "db"}}}
-	_, err := cfg.Select([]string{"ghost"}, nil)
+	_, err := cfg.Select([]string{"db", "db", "ghost"}, nil)
 	if err == nil || !strings.Contains(err.Error(), `unknown app "ghost"`) {
 		t.Errorf("Select error = %v, want unknown app error", err)
 	}
