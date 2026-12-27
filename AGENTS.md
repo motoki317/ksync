@@ -76,7 +76,8 @@ The devShell installs git hooks. Every commit runs `just pre-commit` (build, gof
 `go test`), so every commit must build and pass. A second hook runs `just nix-build`, but only
 when a commit changes `go.mod`, `go.sum`, `flake.nix`, or `flake.lock`. Only those files can break
 the Nix build, for example with a stale `vendorHash`. If `nix build` reports a hash mismatch, set
-`vendorHash` in `flake.nix` to the `got:` value.
+`vendorHash` in `flake.nix` to the `got:` value. CI builds the package on every PR, because
+Renovate commits without the hooks.
 
 ## Releases
 
