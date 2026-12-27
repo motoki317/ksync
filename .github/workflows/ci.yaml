@@ -21,3 +21,5 @@ jobs:
       - run: nix develop --accept-flake-config -c just pre-commit
       # Run the race detector separately to keep local commits fast.
       - run: nix develop --accept-flake-config -c just test-race
+      # Renovate skips the commit hook that builds the package when Go or flake files change.
+      - run: nix develop --accept-flake-config -c just nix-build
