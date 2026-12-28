@@ -3,12 +3,16 @@ package engine
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/kubectl/pkg/cmd/apply"
 )
 
 func result(group, kind, ns, name string, status common.ResultCode, hookPhase common.OperationPhase, msg string) common.ResourceSyncResult {
@@ -235,17 +239,15 @@ func TestFailFastError(t *testing.T) {
 
 func TestFailureReason(t *testing.T) {
 	failed := result("route.gateway.example.com", "Route", "team-a", "main", common.ResultCodeSyncFailed, common.OperationError, `no matches for kind "Route"`)
-	other := result("apps", "Deployment", "team-a", "api", common.ResultCodeSyncFailed, common.OperationError, "admission webhook denied")
+	other := result("apps", "Deployment", "team-a", "api", common.ResultCodeSyncFailed, common.OperationError, "admission webhook denied:\nimage must use a digest")
 
 	got := failureReason("one or more tasks failed", []common.ResourceSyncResult{failed, other})
-	for _, want := range []string{"Route", "main", "no matches for kind", "Deployment", "admission webhook denied"} {
+	for _, want := range []string{"Route", "main", "no matches for kind", "Deployment", other.Message} {
 		if !strings.Contains(got, want) {
 			t.Errorf("failureReason %q missing %q", got, want)
 		}
 	}
-	if strings.Contains(got, "\n") {
-		t.Errorf("failureReason must stay one logical line, got %q", got)
-	}
+
 	if got := failureReason("namespace not found", nil); got != "namespace not found" {
 		t.Errorf("failureReason fallback = %q, want the phase message", got)
 	}
@@ -288,5 +290,27 @@ func TestTimeoutError_ReportsRetriesAndLastFailure(t *testing.T) {
 
 	if none := (&TimeoutError{App: "shop"}).Error(); none != `sync of "shop" timed out before converging` {
 		t.Errorf("no-retry message = %q, want the original", none)
+	}
+}
+
+func TestPatchFailureOmitsSecret(t *testing.T) {
+	if got := failureReason("error when applying patch:\nobject data", nil); got != "error when applying patch:" {
+		t.Errorf("unexpected multiline failure: %q", got)
+	}
+	live := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "data": map[string]any{"key": "b2xk"},
+	}}
+	live.SetAnnotations(map[string]string{"kubectl.kubernetes.io/last-applied-configuration": "{broken"})
+	patcher := apply.Patcher{Mapping: &meta.RESTMapping{GroupVersionKind: live.GroupVersionKind()}}
+	_, _, err := patcher.PatchLocal(live, []byte(`{"data":{"key":"bmV3"}}`), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "b2xk") {
+		t.Fatalf("expected kubectl to include live data: %v", err)
+	}
+	failed := []common.ResourceSyncResult{result("", "Secret", "team-a", "shop", common.ResultCodeSyncFailed, "", err.Error())}
+	out, _ := syncOutcome(failed, nil)
+	for _, msg := range []string{failureReason("", failed), failureReason(err.Error(), nil), out.Failures[0].Message} {
+		if strings.Contains(msg, "\n") || !strings.Contains(msg, "invalid JSON document") {
+			t.Errorf("expected only the patch cause, got %q", msg)
+		}
 	}
 }

@@ -141,17 +141,30 @@ func operationFailed(phase common.OperationPhase, results []common.ResourceSyncR
 	return false
 }
 
+// Kubectl can include entire Secrets between the patch summary and its cause.
+func failureMessage(message string) string {
+	if !strings.Contains(message, "creating patch with:") && !strings.Contains(message, "error when applying patch:") {
+		return message
+	}
+	const marker = "\nfor: "
+	if i := strings.LastIndex(message, marker); i >= 0 {
+		message = message[i+len(marker):]
+	}
+	line, _, _ := strings.Cut(message, "\n")
+	return line
+}
+
 func failureReason(message string, results []common.ResourceSyncResult) string {
 	var lines []string
 	for _, r := range results {
 		if failedResult(r) {
-			lines = append(lines, fmt.Sprintf("%s: %s", r.ResourceKey.String(), r.Message))
+			lines = append(lines, fmt.Sprintf("%s: %s", r.ResourceKey.String(), failureMessage(r.Message)))
 		}
 	}
 	if len(lines) > 0 {
 		return strings.Join(lines, "; ")
 	}
-	return message
+	return failureMessage(message)
 }
 
 func failedResultKeys(results []common.ResourceSyncResult) []string {

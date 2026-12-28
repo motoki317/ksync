@@ -16,7 +16,7 @@ func syncOutcome(results []common.ResourceSyncResult, err error) (Outcome, error
 		case common.ResultCodePruned:
 			out.Pruned++
 		case common.ResultCodeSyncFailed:
-			out.Failures = append(out.Failures, Failure{Key: r.ResourceKey.String(), Message: r.Message})
+			out.Failures = append(out.Failures, Failure{Key: r.ResourceKey.String(), Message: failureMessage(r.Message)})
 		default:
 			out.Applied++
 		}
