@@ -86,7 +86,7 @@ func TestFillDefaultNamespace(t *testing.T) {
 	objs := []*unstructured.Unstructured{
 		obj("ConfigMap", ""),
 		obj("ConfigMap", "team-b"),
-		obj("Namespace", ""),
+		obj("Namespace", "team-a"),
 		obj("Unknown", ""),
 	}
 	fillDefaultNamespace(objs, "team-a", isNamespaced)

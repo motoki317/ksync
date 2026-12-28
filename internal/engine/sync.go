@@ -139,9 +139,7 @@ func (e *Engine) sync(ctx context.Context, app string, resources []*unstructured
 	}
 
 	// Fill before hashing: generated hook names depend on the revision of the target we apply.
-	if opts.Namespace != "" {
-		fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
-	}
+	fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
 
 	if err := e.ensureReferencedNamespaces(ctx, target, opts.Namespace); err != nil {
 		return nil, fmt.Errorf("preparing namespaces for %q: %w", app, err)
@@ -178,9 +176,7 @@ converge:
 	for {
 		// Recheck scope each cycle: the cache can learn a CRD's scope after registration.
 		// Until then a namespaced target has the wrong key for the health check.
-		if opts.Namespace != "" {
-			fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
-		}
+		fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
 		live, err := e.clusterCache.GetManagedLiveObjs(target, isManaged)
 		if err != nil {
 			return results, fmt.Errorf("reading live state of %q: %w", app, err)
@@ -429,9 +425,7 @@ func unhealthyStatuses(lives map[kube.ResourceKey]*unstructured.Unstructured) []
 // AppDegraded reports only Degraded managed resources, not rollouts still in progress.
 func (e *Engine) AppDegraded(app, namespace string, objects []*unstructured.Unstructured) []string {
 	target := StampTracking(app, objects)
-	if namespace != "" {
-		fillDefaultNamespace(target, namespace, e.clusterCache.IsNamespaced)
-	}
+	fillDefaultNamespace(target, namespace, e.clusterCache.IsNamespaced)
 	isManaged := appManaged(app)
 	lives, err := e.clusterCache.GetManagedLiveObjs(target, isManaged)
 	if err != nil {
@@ -455,10 +449,13 @@ func degradedLines(lives map[kube.ResourceKey]*unstructured.Unstructured) []stri
 // Leave unknown scopes alone: the engine resolves them again at task creation.
 func fillDefaultNamespace(objs []*unstructured.Unstructured, namespace string, isNamespaced func(gk schema.GroupKind) (bool, error)) {
 	for _, obj := range objs {
-		if obj.GetNamespace() != "" {
+		namespaced, err := isNamespaced(obj.GroupVersionKind().GroupKind())
+		if err != nil {
 			continue
 		}
-		if namespaced, err := isNamespaced(obj.GroupVersionKind().GroupKind()); err == nil && namespaced {
+		if !namespaced {
+			obj.SetNamespace("")
+		} else if obj.GetNamespace() == "" {
 			obj.SetNamespace(namespace)
 		}
 	}
