@@ -486,13 +486,12 @@ func (e *Engine) ensureReferencedNamespaces(ctx context.Context, target []*unstr
 	return nil
 }
 
-// StampTracking copies objects so callers can reuse the originals. It adds no tracking
-// label to Namespaces, which must never become prune candidates.
+// StampTracking copies objects so callers can reuse the originals.
 func StampTracking(app string, objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 	out := make([]*unstructured.Unstructured, len(objs))
 	for i, obj := range objs {
 		c := obj.DeepCopy()
-		if !isNamespace(kube.GetResourceKey(c)) {
+		if trackable(c.GroupVersionKind()) {
 			labels := c.GetLabels()
 			if labels == nil {
 				labels = make(map[string]string, 1)

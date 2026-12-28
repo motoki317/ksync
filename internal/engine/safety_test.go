@@ -89,3 +89,16 @@ func TestEmptyRenderError_PointsAtDestroy(t *testing.T) {
 		}
 	}
 }
+
+func TestCRDTracking(t *testing.T) {
+	crd := &unstructured.Unstructured{}
+	crd.SetAPIVersion("apiextensions.k8s.io/v1")
+	crd.SetKind("CustomResourceDefinition")
+	if _, ok := StampTracking("shop", []*unstructured.Unstructured{crd})[0].GetLabels()[TrackingLabel]; ok {
+		t.Error("stamped CRD")
+	}
+	legacy := &cache.Resource{Ref: corev1.ObjectReference{APIVersion: crd.GetAPIVersion(), Kind: crd.GetKind()}, Info: &resourceInfo{app: "shop"}}
+	if appManaged("shop")(legacy) {
+		t.Error("previously labeled CRD eligible for deletion")
+	}
+}
