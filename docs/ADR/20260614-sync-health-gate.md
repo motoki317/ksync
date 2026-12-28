@@ -37,7 +37,7 @@ apps that already block. The base infra (single-wave charts) never waited.
 # Decision
 
 After the apply loop reports success, `engine.Sync` runs a **health gate**: poll until every
-non-hook target resource is observed `Healthy`/`Suspended`, or the sync deadline (`--timeout`)
+non-hook target resource is observed `Healthy`, or the sync deadline (`--timeout`)
 fires and the error names what is still pending. The gate is `pendingHealth`/`pendingLines`:
 
 - **Keyed on the target set, not the live set.** A resource the warm cache has not yet observed

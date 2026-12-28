@@ -1,8 +1,11 @@
 ---
 date: "2026-06-14"
 author: "motoki317"
-status: "accepted"
+status: "superseded"
 ---
+
+Superseded by [20261228-argocd-sync-defaults](20261228-argocd-sync-defaults.md): a sync
+creates only the app's own namespace, and only with `createNamespace: true`.
 
 # Context
 

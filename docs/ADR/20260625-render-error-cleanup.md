@@ -4,6 +4,10 @@ author: "motoki317"
 status: "accepted"
 ---
 
+> Since [20261228-argocd-sync-defaults](20261228-argocd-sync-defaults.md), only an app with
+> `helmLookup: true` renders with a server dry run and can hit the "no matches for kind" failure. The
+> second fix in the message is to remove that field, because `--offline-render` is gone.
+
 # Context
 
 ksync renders by default against the live cluster (capability discovery): the helm

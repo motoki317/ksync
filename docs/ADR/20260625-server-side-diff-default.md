@@ -39,12 +39,11 @@ defaulting and pruning. `--client-diff` opts back into the in-process diff (on
   and silently degrades every resource to client-side. A `noiseNormalizer` strips
   status/managedFields from the server's predicted-live (gitops-engine's default
   normalizer is a no-op).
-- **Per-resource fallback.** A dry-run that errors for one resource (a validating
-  webhook, missing RBAC, an SSA field-manager conflict, a transient API error)
-  falls back to the client-side result for *that* resource, so one resource never
-  fails the whole diff or sync.
-- **Sync cost containment.** The server-side decision runs on the **first reconcile
-  only** — the iteration that picks the apply set. The health-wait polls that follow
+- **A dry run that errors fails the whole diff or sync**, and the sync applies nothing
+  ([20261228-argocd-sync-defaults](20261228-argocd-sync-defaults.md)). A retry builds a new
+  `differ`, because an old one keeps a stale REST mapping.
+- **Sync cost containment.** The server-side decision runs until the **first comparison
+  that succeeds** — the iteration that picks the apply set. The health-wait polls that follow
   reuse the cheap client-side `diff.DiffArray`, since the apply set is already
   decided and a dry-run per poll would cost an API round-trip per resource per
   second.
@@ -73,11 +72,10 @@ defaulting and pruning. `--client-diff` opts back into the in-process diff (on
   chosen fidelity-over-latency trade; `--client-diff` is the escape hatch for a
   tight edit loop.
 - `kube.ManageServerSideDiffDryRuns` writes a temporary kubeconfig per call; the
-  differ is built once per `Diff`/`Sync` and its cleanup removes the temp file.
-- The server-side path and its fallback are validated end-to-end against a live
-  cluster, not in a unit test (the dry-run needs an apiserver). The pure pieces —
-  classification, array alignment/aggregation, the label-by-context rule — keep
-  their cluster-free tests.
+  differ is built once per `Diff` and once per server-side comparison of a `Sync`, and
+  its cleanup removes the temp file.
+- The unit tests use a fake dry runner. What the API server itself answers is validated
+  against a live cluster.
 - **First-reconcile-only is not a full guarantee for multi-step syncs.** A resource
   held behind an earlier hook or sync wave is classified server-side on the first
   pass, but a later pass reclassifies it client-side and may apply it anyway — so a
@@ -95,18 +93,9 @@ defaulting and pruning. `--client-diff` opts back into the in-process diff (on
   reads as modified and is applied (and thereby owned). A shared normalizer that
   stripped it for both would skip the adopting apply — the resource would never
   become ksync-managed and prune would never see it.
-- Secret values are masked for display except where gitops-engine's server-side
-  diff already masked them — its *update* path, not its shallow create/prune diff —
-  so the display-masking gate is "server-side diff of an existing resource", not
-  "server-side was used".
-- The sync apply-decision compares a core Secret's *masked* values when it runs
-  server-side (`serverSideDiff` masks predicted-live and live before computing
-  `Modified`). A changed value still applies because `HideSecretData` assigns
-  placeholders by order of first appearance — distinct values get distinct-length
-  `+` runs regardless of byte length — so any value change survives masking as a
-  diff. This injectivity is load-bearing here: a masking that collapsed distinct
-  values to one placeholder would silently skip applying a rotated secret of equal
-  length.
+- The engine does not mask Secrets. ksync masks the values for display, in the
+  predicted object, because the API server can change them. The apply-set decision
+  compares the real values.
 
 # Alternatives
 
