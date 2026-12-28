@@ -163,3 +163,20 @@ func TestIgnoreHealthCheckOnlyAffectsAppHealth(t *testing.T) {
 		t.Errorf("wave timeout omitted ignored pod: %v", got)
 	}
 }
+
+func TestPausedDeploymentWaitsUnlessIgnored(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment", "spec": map[string]any{"paused": true},
+	}}
+	key := kube.GetResourceKey(obj)
+	if rs, wait := appHealth(key, obj); !wait || rs.Status != "Suspended" {
+		t.Errorf("paused deployment: status=%q wait=%t", rs.Status, wait)
+	}
+	if got := degradedLines(map[kube.ResourceKey]*unstructured.Unstructured{key: obj}); len(got) != 0 {
+		t.Errorf("suspension degraded the app: %v", got)
+	}
+	obj.SetAnnotations(map[string]string{"argocd.argoproj.io/ignore-healthcheck": "true"})
+	if rs, wait := appHealth(key, obj); wait {
+		t.Errorf("ignored suspension blocked the app: %+v", rs)
+	}
+}
