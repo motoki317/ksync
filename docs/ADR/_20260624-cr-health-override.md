@@ -1,8 +1,11 @@
 ---
 date: "2026-06-24"
 author: "motoki317"
-status: "accepted"
+status: "superseded"
 ---
+
+Superseded by [20261228-argocd-health-scripts](20261228-argocd-health-scripts.md): ksync runs Argo CD's own
+scripts instead of ports.
 
 # Context
 

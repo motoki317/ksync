@@ -6,7 +6,7 @@ Users read [README.md](README.md) and the CLI help (`ksync help`).
 
 ksync is a local-development sync loop for Kubernetes. `ksync watch` is a long-running process
 that watches local `kustomization.yaml` directories. On a change, it renders, diffs, and applies
-the affected app to a local cluster, with ArgoCD sync semantics. `ksync sync` does one pass and
+the affected app to a local cluster, with Argo CD sync semantics. `ksync sync` does one pass and
 exits. An app's `build` entries extend the loop to source code: docker build, dev tag, image
 injection, sync.
 
@@ -25,11 +25,11 @@ Reopen these constraints only with new evidence.
 - **Long-running process with a warm cluster cache.** gitops-engine's `pkg/cache` keeps cluster
   watches open between syncs. This is the speed advantage over one-shot CLIs. Never spawn a
   process per change.
-- **Hooks follow ArgoCD, not Helm.** For example, Helm `post-install` and `post-upgrade` hooks
-  become PostSync hooks and run again on every sync. The full mapping is in
-  [docs/argocd-parity.md](docs/argocd-parity.md).
+- **Follow Argo CD.** Before you change what makes a sync apply, wait, or fail, read the rule in
+  [docs/argocd-parity.md](docs/argocd-parity.md). A new difference needs a reason there.
 - **Engine:** `github.com/argoproj/argo-cd/gitops-engine/v3`, the maintained copy inside the argo-cd
-  repo. Its version in `go.mod` is the Argo CD release that ksync matches. The `k8s.io/*` modules
+  repo. Its version in `go.mod` is the Argo CD release that ksync matches. `argo-cd/v3`, which holds
+  the health scripts, must have the same version. The `k8s.io/*` modules
   follow the engine's pin. Keep engine calls behind `internal/engine`. CI has no cluster, so test
   `sync`, `diff`, and a prune on a throwaway cluster before you merge a bump.
 - **Rendering:** kustomize with `helmCharts` inflation (`--enable-helm`, which needs the helm
@@ -47,7 +47,7 @@ Reopen these constraints only with new evidence.
 - `internal/config`: validate `ksync.yaml`, app/profile selection and the context allowlist.
 - `internal/build`: fingerprint-based dev tags, build groups and image loading. Serialize loads; serialize a group's commands unless it sets `parallel: true`.
 - `internal/render`: krusty, patches and image injection. Keep byte parity with `kustomize build --enable-helm --load-restrictor LoadRestrictionsNone`. Live Helm wrappers belong in `cmd/ksync/helmlookup.go`.
-- `internal/engine`: warm cache, server-side diff, apply, hooks, prune, namespace creation and health retries. After a timeout or interrupted sync, verify diagnoses with the [diagnostic fixtures](testdata/diagnostics/README.md).
+- `internal/engine`: warm cache, server-side diff, apply, hooks, prune, namespace creation, health checks and retries. After a timeout or interrupted sync, verify diagnoses with the [diagnostic fixtures](testdata/diagnostics/README.md).
 - `internal/loop`: separate build and deploy schedulers. Build eagerly; deploy only after the build and `needs` are ready. Converge immediately, then prompt for interactive changes unless `--auto`. Inject `SyncFunc` and `BuildFunc` so tests need neither Docker nor Kubernetes.
 - `internal/schedule`: debounce, one run per app, parallelism, dependency gates, external build blocks and retry backoff. `internal/watch` maps recursive fsnotify events to apps and build entries.
 - `internal/ui`: terminal pipeline, non-terminal stream and rebuild picker. Use `ui.WriteLine` with a `ui.Section`; the console adds section spacing. Never print blank lines by hand.
