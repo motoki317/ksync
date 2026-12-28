@@ -26,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 // Match the engine's polling cadence while waiting for hooks or wave health.
@@ -175,6 +177,7 @@ func (e *Engine) sync(ctx context.Context, app string, resources []*unstructured
 	conv := newConvergence(retryBase, retryCap)
 	recovered := false
 	miss := newMissingReapply()
+	existing := make(map[kube.ResourceKey]schema.GroupVersionKind)
 converge:
 	for {
 		// Recheck scope each cycle: the cache can learn a CRD's scope after registration.
@@ -213,6 +216,11 @@ converge:
 			return results, fmt.Errorf("diffing %q: %w", app, err)
 		}
 		if firstReconcile {
+			for i, obj := range recRes.Live {
+				if obj != nil && recRes.Target[i] != nil {
+					existing[kube.GetResourceKey(obj)] = obj.GroupVersionKind()
+				}
+			}
 			skipHooks = !opts.Force && !diffRes.Modified && !hasDegradedHook(target, live)
 			firstReconcile = false
 		}
@@ -289,6 +297,18 @@ converge:
 			}
 		}
 
+		// A status update during the diff can advance the watch without reflecting the apply.
+		applied, err := appliedVersions(existing, results)
+		if err != nil {
+			return results, err
+		}
+		if len(applied) > 0 {
+			e.waitForAppliedVersions(ctx, existing, applied)
+			if ctx.Err() != nil {
+				return results, notConverged(ctx, e.timeoutError(app, target, isManaged, conv.retries, conv.lastReason))
+			}
+		}
+
 		// The engine reports success when it applies the final wave. Dependents need that wave healthy.
 		for {
 			pending := e.pendingHealth(appHealth, target, isManaged)
@@ -316,6 +336,66 @@ converge:
 			}
 		}
 	}
+}
+
+func appliedVersions(existing map[kube.ResourceKey]schema.GroupVersionKind, results []common.ResourceSyncResult) (map[kube.ResourceKey]string, error) {
+	versions := make(map[kube.ResourceKey]string)
+	for _, r := range results {
+		key := r.ResourceKey
+		gvk, ok := existing[key]
+		if !ok {
+			key.Namespace = ""
+			gvk, ok = existing[key]
+		}
+
+		if !ok || r.Status != common.ResultCodeSynced {
+			continue
+		}
+		if health.GetHealthCheckFunc(gvk) == nil {
+			script, err := healthScript(gvk.GroupKind())
+			if err != nil {
+				return nil, err
+			}
+			if len(script) == 0 {
+				continue
+			}
+		}
+		versions[key] = ""
+	}
+	return versions, nil
+}
+
+func (e *Engine) waitForAppliedVersions(ctx context.Context, existing map[kube.ResourceKey]schema.GroupVersionKind, applied map[kube.ResourceKey]string) {
+	stale := func(r *cache.Resource) bool {
+		want, ok := applied[r.ResourceKey()]
+		if !ok || want == r.ResourceVersion {
+			return false
+		}
+		cmp, err := resourceversion.CompareResourceVersion(r.ResourceVersion, want)
+		return err != nil || cmp < 0
+	}
+	// A failed read or a lagging watch should not turn a successful apply into a failure.
+	_ = wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 2*time.Second, true, func(ctx context.Context) (bool, error) {
+		ready := true
+		for key, version := range applied {
+			if version != "" {
+				continue
+			}
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			obj, err := e.kubectl.GetResource(ctx, e.cfg, existing[key], key.Name, key.Namespace)
+			switch {
+			case apierrors.IsNotFound(err):
+				delete(applied, key)
+			case err != nil:
+				ready = false
+			default:
+				applied[key] = obj.GetResourceVersion()
+			}
+		}
+		return ready && (len(applied) == 0 || len(e.clusterCache.FindResources("", stale)) == 0), nil
+	})
 }
 
 func (e *Engine) releaseHook(ctx context.Context, obj *unstructured.Unstructured) error {

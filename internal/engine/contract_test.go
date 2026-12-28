@@ -211,9 +211,17 @@ func (c podCache) GetManagedLiveObjs([]*unstructured.Unstructured, func(*cache.R
 }
 
 func podEngine(t *testing.T, live func() *unstructured.Unstructured) *Engine {
-	return &Engine{cfg: &rest.Config{Host: discoveryServer(t).URL}, clusterCache: podCache{live: live}, kubectl: (&kubetest.MockKubectlCmd{}).WithGetResourceFunc(func(context.Context, *rest.Config, schema.GroupVersionKind, string, string) (*unstructured.Unstructured, error) {
+	return podEngineWithApply(t, live, nil)
+}
+
+func podEngineWithApply(t *testing.T, live func() *unstructured.Unstructured, applied *unstructured.Unstructured) *Engine {
+	kubectl := (&kubetest.MockKubectlCmd{}).WithGetResourceFunc(func(_ context.Context, _ *rest.Config, gvk schema.GroupVersionKind, _, _ string) (*unstructured.Unstructured, error) {
+		if gvk.Kind == "Pod" {
+			return applied, nil
+		}
 		return &unstructured.Unstructured{}, nil
-	})}
+	})
+	return &Engine{cfg: &rest.Config{Host: discoveryServer(t).URL}, clusterCache: podCache{live: live}, kubectl: kubectl}
 }
 
 type hookKubectl struct {
@@ -289,5 +297,120 @@ func TestSyncWaitsBetweenWaves(t *testing.T) {
 	results, err := e.sync(ctx, "shop", []*unstructured.Unstructured{first, contractPod()}, SyncOptions{Namespace: contractNamespace, FailFast: true})
 	if err != context.Canceled {
 		t.Fatalf("expected cancellation after first wave, got %v: %v", err, results)
+	}
+}
+
+func (c podCache) FindResources(_ string, predicates ...func(*cache.Resource) bool) map[kube.ResourceKey]*cache.Resource {
+	pod := c.live()
+	r := &cache.Resource{Ref: kube.GetObjectRef(pod), ResourceVersion: pod.GetResourceVersion()}
+	for _, match := range predicates {
+		if !match(r) {
+			return nil
+		}
+	}
+	return map[kube.ResourceKey]*cache.Resource{contractKey(): r}
+}
+
+func podAtVersion(phase, version string) *unstructured.Unstructured {
+	p := podObj(contractNamespace, contractName, phase, "")
+	p.SetResourceVersion(version)
+	return p
+}
+
+func TestSyncNoOpApplyDoesNotWaitForWatch(t *testing.T) {
+	pod := podAtVersion("Succeeded", "9")
+	e := podEngineWithApply(t, pod.DeepCopy, pod)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	out, err := e.Sync(ctx, "shop", []*unstructured.Unstructured{contractPod()}, SyncOptions{Namespace: contractNamespace, FailFast: true})
+	if err != nil || out.Applied != 1 {
+		t.Errorf("no-op apply: %+v, %v", out, err)
+	}
+}
+
+func TestSyncRejectsPreApplyHealth(t *testing.T) {
+	reads := 0
+	e := podEngineWithApply(t, func() *unstructured.Unstructured {
+		reads++
+		if reads == 1 {
+			return podAtVersion("Succeeded", "8")
+		}
+		if reads <= 3 {
+			return podAtVersion("Succeeded", "9")
+		}
+		return podAtVersion("Failed", "11")
+	}, podAtVersion("Failed", "10"))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var degraded bool
+	_, err := e.sync(ctx, "shop", []*unstructured.Unstructured{contractPod()}, SyncOptions{Namespace: contractNamespace, FailFast: true,
+		OnWait: func(p []ResourceStatus) {
+			degraded = p[0].Status == "Degraded"
+			cancel()
+		},
+	})
+	if !degraded || err != context.Canceled {
+		t.Errorf("sync after broken update: degraded=%t, err=%v", degraded, err)
+	}
+}
+
+func TestAppliedVersionsClusterScoped(t *testing.T) {
+	gvk := schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
+	key := kube.NewResourceKey(gvk.Group, gvk.Kind, "", "shops.example.com")
+	r := succeededResult()
+	r.ResourceKey = key
+	r.ResourceKey.Namespace = contractNamespace
+	versions, err := appliedVersions(map[kube.ResourceKey]schema.GroupVersionKind{key: gvk}, []common.ResourceSyncResult{r})
+	if _, ok := versions[key]; err != nil || !ok {
+		t.Errorf("cluster version: %v, %v", versions, err)
+	}
+}
+
+func TestSyncFailedVersionRead(t *testing.T) {
+	for _, scenario := range []string{"retry", "deadline", "cancel", "persistent"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			pod := podAtVersion("Succeeded", "9")
+			e := podEngine(t, pod.DeepCopy)
+			timeout := 4 * time.Second
+			if scenario == "deadline" {
+				timeout = 250 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			reads := 0
+			e.kubectl = (&kubetest.MockKubectlCmd{}).WithGetResourceFunc(func(ctx context.Context, _ *rest.Config, gvk schema.GroupVersionKind, _, _ string) (*unstructured.Unstructured, error) {
+				if gvk.Kind != "Pod" {
+					return &unstructured.Unstructured{}, nil
+				}
+				reads++
+				switch scenario {
+				case "retry":
+					if reads > 1 {
+						return pod, nil
+					}
+				case "cancel":
+					cancel()
+				case "deadline":
+					<-ctx.Done()
+				}
+				return nil, fmt.Errorf("GET failed")
+			})
+			out, err := e.Sync(ctx, "shop", []*unstructured.Unstructured{contractPod()}, SyncOptions{Namespace: contractNamespace, FailFast: true})
+			switch scenario {
+			case "deadline":
+				if _, ok := err.(*TimeoutError); !ok {
+					t.Errorf("want TimeoutError, got %v", err)
+				}
+			case "cancel":
+				if err != context.Canceled {
+					t.Errorf("want cancellation, got %v", err)
+				}
+			default:
+				if err != nil || out.Applied != 1 || reads < 2 {
+					t.Errorf("after %d reads: %+v, %v", reads, out, err)
+				}
+			}
+		})
 	}
 }
