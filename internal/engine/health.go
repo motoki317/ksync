@@ -17,6 +17,7 @@ import (
 	customizations "github.com/argoproj/argo-cd/v3/resource_customizations"
 	lua "github.com/yuin/gopher-lua"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	luajson "layeh.com/gopher-json"
 )
 
@@ -35,7 +36,8 @@ var wildcardHealthDirs = sync.OnceValues(func() ([]string, error) {
 	return dirs, err
 })
 
-func healthScript(key string) ([]byte, error) {
+func healthScript(gk schema.GroupKind) ([]byte, error) {
+	key := path.Join(gk.Group, gk.Kind)
 	script, err := customizations.Embedded.ReadFile(key + "/health.lua")
 	if !errors.Is(err, fs.ErrNotExist) {
 		return script, err
@@ -57,8 +59,7 @@ func healthScript(key string) ([]byte, error) {
 }
 
 func (argoHealth) GetResourceHealth(obj *unstructured.Unstructured) (*health.HealthStatus, error) {
-	gk := obj.GroupVersionKind().GroupKind()
-	script, err := healthScript(path.Join(gk.Group, gk.Kind))
+	script, err := healthScript(obj.GroupVersionKind().GroupKind())
 	if err != nil || len(script) == 0 {
 		return nil, err
 	}
