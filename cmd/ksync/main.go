@@ -333,17 +333,26 @@ func deployApp(ctx context.Context, r *render.Renderer, eng *engine.Engine, prog
 	if err != nil {
 		return engine.Outcome{}, nil, fmt.Errorf("app %s: %w", app.Name, err)
 	}
-	deploy := prog.pipeline(app.Name).Deploy()
-	deploy.Start()
 	syncCtx, cancel := withTimeout(ctx, timeout)
 	defer cancel()
-	results, err := eng.Sync(syncCtx, app.Name, res.Objects, engine.SyncOptions{Prune: prune, Force: force, Namespace: app.Namespace, ServerSide: serverSide, OnWait: deployWait(deploy), OnRetry: deployRetry(deploy, prog.colors, app.Name, prog)})
-	deploy.Done(err)
+	results, err := syncApp(syncCtx, eng, prog, app, res.Objects, prune, force, serverSide)
 	if err != nil {
 		reportSyncDiagnostics(eng, prog.w, prog.colors, app.Name, app.Namespace, res.Objects, err, userInterrupted())
 		return engine.Outcome{}, nil, fmt.Errorf("app %s: %w", app.Name, err)
 	}
 	return results, eng.AppDegraded(app.Name, app.Namespace, res.Objects), nil
+}
+
+func syncApp(ctx context.Context, eng *engine.Engine, prog *progress, app config.App, objs []*unstructured.Unstructured, prune, force, serverSide bool) (engine.Outcome, error) {
+	deploy := prog.pipeline(app.Name).Deploy()
+	deploy.Start()
+	results, err := eng.Sync(ctx, app.Name, objs, engine.SyncOptions{
+		Namespace: app.Namespace, CreateNamespace: app.CreateNamespace,
+		Prune: prune, Force: force, ServerSide: serverSide,
+		OnWait: deployWait(deploy), OnRetry: deployRetry(deploy, prog.colors, app.Name, prog),
+	})
+	deploy.Done(err)
+	return results, err
 }
 
 func withTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -391,23 +400,21 @@ func runWatch(path, kctx *string, prune, auto, verbose, offline, clientDiff *boo
 	}
 
 	out := ui.NewColors(os.Stderr)
-	nsByApp := make(map[string]string, len(apps))
+	byName := make(map[string]config.App, len(apps))
 	for _, a := range apps {
-		nsByApp[a.Name] = a.Namespace
+		byName[a.Name] = a
 	}
 	prog := newProgress(os.Stderr, out, apps)
-	syncFn := func(parent context.Context, app string, objs []*unstructured.Unstructured) (loop.SyncStats, error) {
+	syncFn := func(parent context.Context, name string, objs []*unstructured.Unstructured) (loop.SyncStats, error) {
 		ctx, cancel := withTimeout(parent, *timeout)
 		defer cancel()
-		deploy := prog.pipeline(app).Deploy()
-		deploy.Start()
-		results, err := eng.Sync(ctx, app, objs, engine.SyncOptions{Prune: *prune, Namespace: nsByApp[app], ServerSide: !*clientDiff, OnWait: deployWait(deploy), OnRetry: deployRetry(deploy, out, app, prog)})
-		deploy.Done(err)
+		app := byName[name]
+		results, err := syncApp(ctx, eng, prog, app, objs, *prune, false, !*clientDiff)
 		stats := syncStats(results)
 		if err == nil {
-			stats.Degraded = len(eng.AppDegraded(app, nsByApp[app], objs))
+			stats.Degraded = len(eng.AppDegraded(name, app.Namespace, objs))
 		} else {
-			reportSyncDiagnostics(eng, os.Stderr, out, app, nsByApp[app], objs, err, false)
+			reportSyncDiagnostics(eng, os.Stderr, out, name, app.Namespace, objs, err, false)
 		}
 		return stats, err
 	}

@@ -34,7 +34,7 @@ const (
 // The stock mock returns fresh operations, so the test cannot observe which tasks it applied.
 type recordingKubectl struct {
 	*kubetest.MockKubectlCmd
-	ops *kubetest.MockResourceOps
+	ops kube.ResourceOperations
 }
 
 func (k *recordingKubectl) ManageResources(*rest.Config) (kube.ResourceOperations, func(), error) {
@@ -45,6 +45,15 @@ func (k *recordingKubectl) ManageResources(*rest.Config) (kube.ResourceOperation
 func discoveryServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The engine reads a newly created PreSync Namespace through its own dynamic client.
+		if r.URL.Path == "/api/v1/namespaces/"+contractNamespace {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(metav1.PartialObjectMetadata{
+				TypeMeta:   metav1.TypeMeta{Kind: "Namespace", APIVersion: "v1"},
+				ObjectMeta: metav1.ObjectMeta{Name: contractNamespace},
+			})
+			return
+		}
 		if r.URL.Path == "/api/v1" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(&metav1.APIResourceList{
@@ -55,7 +64,7 @@ func discoveryServer(t *testing.T) *httptest.Server {
 					Namespaced: true,
 					Kind:       "Pod",
 					Verbs:      []string{"get", "list", "watch", "create", "update", "patch", "delete"},
-				}},
+				}, {Name: "namespaces", Kind: "Namespace", Verbs: []string{"get", "create", "patch"}}},
 			})
 			return
 		}

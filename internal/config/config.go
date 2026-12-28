@@ -52,9 +52,9 @@ type App struct {
 	Name string `json:"name,omitempty"`
 	// Path is relative to the config directory unless absolute.
 	Path string `json:"path"`
-	// Namespace applies to resources without a rendered namespace. Sync creates it if missing
-	// and leaves an existing namespace unchanged.
-	Namespace string `json:"namespace,omitempty"`
+	// Namespace applies to resources without a rendered namespace.
+	Namespace       string `json:"namespace,omitempty"`
+	CreateNamespace bool   `json:"createNamespace,omitempty"`
 	// Needs lists apps that must be synced before this one.
 	Needs    []string `json:"needs,omitempty"`
 	Profiles []string `json:"profiles,omitempty"`
@@ -236,6 +236,9 @@ func Parse(data []byte, baseDir string) (*Config, error) {
 		if msgs := validation.IsValidLabelValue(app.Name); len(msgs) > 0 {
 			errs = append(errs, fmt.Errorf("apps[%d]: name %q must be a valid Kubernetes label value (it becomes the ksync tracking label): %s",
 				i, app.Name, strings.Join(msgs, "; ")))
+		}
+		if app.CreateNamespace && app.Namespace == "" {
+			errs = append(errs, fmt.Errorf("apps[%d] (%s): createNamespace: true requires namespace", i, app.Name))
 		}
 		if app.Namespace != "" {
 			if msgs := validation.IsDNS1123Label(app.Namespace); len(msgs) > 0 {

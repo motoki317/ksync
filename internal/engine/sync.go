@@ -19,7 +19,6 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/hook"
 	syncresource "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/resource"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -35,8 +34,9 @@ const operationRefresh = time.Second
 type SyncOptions struct {
 	// Prune deletes tracked, eligible live resources missing from the target.
 	Prune bool
-	// Namespace defaults namespaced targets and is created on sync if absent.
-	Namespace string
+	// Namespace defaults namespaced targets.
+	Namespace       string
+	CreateNamespace bool
 	// Force reruns hooks even without a diff. Degraded hooks rerun regardless.
 	Force bool
 	// OnWait reports nonempty pending sets while applying waves and waiting for final health.
@@ -145,10 +145,6 @@ func (e *Engine) sync(ctx context.Context, app string, resources []*unstructured
 	// Fill before hashing: generated hook names depend on the revision of the target we apply.
 	fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
 
-	if err := e.ensureReferencedNamespaces(ctx, target, opts.Namespace); err != nil {
-		return nil, fmt.Errorf("preparing namespaces for %q: %w", app, err)
-	}
-
 	// GitOpsEngine.Sync reuses its initial snapshot and cannot see hooks created during sync.
 	// Refresh live state each cycle and carry results forward so completed tasks do not rerun.
 	revision := revision(target)
@@ -217,15 +213,13 @@ converge:
 		}
 
 		refresh := operationRefresh
-		syncCtx, cleanup, err := sync.NewSyncContext(revision, recRes, e.cfg, e.cfg, e.kubectl, opts.Namespace,
+		syncOpts := []sync.SyncOpt{
 			sync.WithLogr(e.log),
 			sync.WithPrune(opts.Prune),
 			// Without a custom health check, a wave can advance as soon as its CR exists.
 			sync.WithHealthOverride(resourceHealth),
 			sync.WithServerSideApply(true),
 			sync.WithServerSideApplyManager(fieldManager),
-			// Registering the modifier enables destination namespace creation.
-			sync.WithNamespaceModifier(createNamespaceIfMissing),
 			// ApplyOutOfSyncOnly avoids API calls for unchanged resources.
 			sync.WithResourceModificationChecker(true, diffRes),
 			sync.WithSkipHooks(skipHooks),
@@ -238,7 +232,11 @@ converge:
 			}),
 			// Preserve completed tasks across reconciles so hooks do not run twice.
 			sync.WithInitialState(phase, message, results, startedAt),
-		)
+		}
+		if opts.CreateNamespace {
+			syncOpts = append(syncOpts, sync.WithNamespaceModifier(createNamespaceIfMissing))
+		}
+		syncCtx, cleanup, err := sync.NewSyncContext(revision, recRes, e.cfg, e.cfg, e.kubectl, opts.Namespace, syncOpts...)
 		if err != nil {
 			return results, fmt.Errorf("preparing sync of %q: %w", app, err)
 		}
@@ -262,6 +260,9 @@ converge:
 
 		if operationFailed(phase, results) {
 			reason := failureReason(message, results)
+			if !opts.CreateNamespace && opts.Namespace != "" && strings.Contains(reason, fmt.Sprintf(`namespaces %q not found`, opts.Namespace)) {
+				reason += ". Set createNamespace: true on the app in ksync.yaml or add a kind: Namespace manifest."
+			}
 			if opts.FailFast {
 				return results, failFastError(reason)
 			}
@@ -588,26 +589,6 @@ func fillDefaultNamespace(objs []*unstructured.Unstructured, namespace string, i
 // Returning true for an existing namespace would overwrite its metadata.
 func createNamespaceIfMissing(_, live *unstructured.Unstructured) (bool, error) {
 	return live == nil, nil
-}
-
-// The engine creates only the destination namespace. Create other referenced namespaces
-// without a tracking label so this app does not claim them.
-func (e *Engine) ensureReferencedNamespaces(ctx context.Context, target []*unstructured.Unstructured, own string) error {
-	seen := map[string]bool{own: true, "": true}
-	for _, t := range target {
-		ns := t.GetNamespace()
-		if seen[ns] {
-			continue
-		}
-		seen[ns] = true
-		_, err := e.kclient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: ns},
-		}, metav1.CreateOptions{})
-		if err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating namespace %q: %w", ns, err)
-		}
-	}
-	return nil
 }
 
 // StampTracking copies objects so callers can reuse the originals.

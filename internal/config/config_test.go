@@ -193,11 +193,15 @@ allowedContexts: [docker-desktop]
 apps:
   - path: apps/api-b
     namespace: team-a
+    createNamespace: true
   - path: apps/shop
 `
 	cfg, err := Parse([]byte(yml), "/cfg")
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
+	}
+	if !cfg.Apps[0].CreateNamespace || cfg.Apps[1].CreateNamespace {
+		t.Error("only the first app opted into namespace creation")
 	}
 	if cfg.Apps[0].Namespace != "team-a" {
 		t.Errorf("Apps[0].Namespace = %q, want team-a", cfg.Apps[0].Namespace)
@@ -663,6 +667,15 @@ func TestParse_ValidationErrors(t *testing.T) {
 			name:    "app without path",
 			yml:     "allowedContexts: [docker-desktop]\napps:\n  - name: api-b\n",
 			wantErr: []string{"apps[0]", "path is required"},
+		},
+		{
+			name: "createNamespace without namespace",
+			yml: `allowedContexts: [prod-cluster]
+apps:
+  - path: apps/shop
+    createNamespace: true
+`,
+			wantErr: []string{"apps[0] (shop)", "createNamespace: true requires namespace"},
 		},
 		{
 			name: "invalid namespace",
