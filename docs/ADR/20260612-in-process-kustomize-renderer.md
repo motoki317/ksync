@@ -18,9 +18,10 @@ root-only load restriction rejects, verified empirically).
 Render in-process with `sigs.k8s.io/kustomize/api` (krusty), replicating that exact CLI
 invocation:
 
-- `kustomize/api` is pinned at **v0.21.1** — the module behind the kustomize **5.8.1** binary,
-  which is also the version argo-cd master bundles (`hack/tool-versions.sh`). The devShell
-  installs the same binary version.
+- `kustomize/api` is pinned at **v0.21.2**, one patch behind the kustomize **5.8.3** binary that
+  Argo CD v3.6.7 bundles (`hack/tool-versions.sh`). The binary uses v0.21.3, which does not compile
+  with the engine's Kubernetes modules. The devShell installs 5.8.3, so the parity test below
+  compares against what Argo CD runs.
 - Option mapping verified against the CLI source (`commands/build/build.go`):
   `Reorder = ReorderOptionUnspecified` (what the CLI passes when `--reorder` is not given),
   `LoadRestrictions = LoadRestrictionsNone`, `HelmConfig{Enabled: true, Command: "helm"}` over

@@ -28,10 +28,10 @@ Reopen these constraints only with new evidence.
 - **Hooks follow ArgoCD, not Helm.** For example, Helm `post-install` and `post-upgrade` hooks
   become PostSync hooks and run again on every sync. The full mapping is in
   [docs/argocd-parity.md](docs/argocd-parity.md).
-- **Engine:** `github.com/argoproj/argo-cd/gitops-engine`, the maintained copy inside the argo-cd
-  repo. Its pin in `go.mod` is the pseudo-version of an argo-cd release-tag commit. On a bump,
-  record the release tag in the commit message. The `k8s.io/*` modules follow the engine's pin.
-  Keep engine calls behind `internal/engine`.
+- **Engine:** `github.com/argoproj/argo-cd/gitops-engine/v3`, the maintained copy inside the argo-cd
+  repo. Its version in `go.mod` is the Argo CD release that ksync matches. The `k8s.io/*` modules
+  follow the engine's pin. Keep engine calls behind `internal/engine`. CI has no cluster, so test
+  `sync`, `diff`, and a prune on a throwaway cluster before you merge a bump.
 - **Rendering:** kustomize with `helmCharts` inflation (`--enable-helm`, which needs the helm
   binary). One kustomization can hold many chart releases that share a local `chartHome`. Keep
   kustomize and helm versions close to the ones that ArgoCD bundles. `go.mod` pins the in-process

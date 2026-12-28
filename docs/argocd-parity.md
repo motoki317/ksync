@@ -6,7 +6,7 @@ the source of gitops-engine, the ArgoCD sync engine that ksync uses
 ([ADR 20260612-gitops-engine-and-prune-safety](ADR/20260612-gitops-engine-and-prune-safety.md)).
 The user-facing summary is `ksync help hooks`.
 
-Source paths are relative to the `gitops-engine` tree of the argo-cd monorepo, at the commit pinned
+Source paths are relative to the `gitops-engine` tree of the argo-cd monorepo, at the release pinned
 in `go.mod`.
 
 ## Hooks
@@ -49,6 +49,15 @@ in `go.mod`.
   always sets the SyncOpt. The `ServerSideApply=true` annotation therefore changes nothing in
   ksync. The engine checks `ServerSideApply=false` first, so that annotation still applies one
   resource client-side.
+- **A changed `roleRef` recreates the binding, an intended divergence.** `roleRef` is immutable, so
+  a server-side apply of a RoleBinding or ClusterRoleBinding with a new `roleRef` fails, and so does
+  the sync of an ArgoCD app with `ServerSideApply=true`: there, delete the binding yourself. ksync
+  deletes the live binding and applies the new one, so that a local edit deploys. It does not delete
+  a binding that has the annotation `rbac.authorization.kubernetes.io/autoupdate: "false"`.
+  Source: `ApplyResource` in `pkg/utils/kube/resource_ops.go`.
+- **An HPA without metrics is Healthy, an intended divergence.** ArgoCD holds the sync for 2 minutes
+  and then reports the HPA as Degraded, but a local cluster often has no metrics server. ksync
+  accepts every HPA whose `AbleToScale` condition is True. Source: `pkg/health/health_hpa.go`.
 - **Prune needs the managed set.** ArgoCD tracks ownership with the `app.kubernetes.io/instance`
   label or the `argocd.argoproj.io/tracking-id` annotation. ksync stamps its own tracking label,
   `ksync.dev/app: <app>`, and prunes only resources that carry it.
