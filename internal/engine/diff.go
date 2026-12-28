@@ -61,9 +61,7 @@ type DiffOptions struct {
 // Diff previews changes to already rendered resources without applying them or running hooks.
 func (e *Engine) Diff(ctx context.Context, app string, resources []*unstructured.Unstructured, opts DiffOptions) ([]ResourceDiff, error) {
 	target := StampTracking(app, resources)
-	if opts.Namespace != "" {
-		fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
-	}
+	fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
 	isManaged := appManaged(app)
 	live, err := e.clusterCache.GetManagedLiveObjs(target, isManaged)
 	if err != nil {
@@ -81,9 +79,7 @@ func (e *Engine) Diff(ctx context.Context, app string, resources []*unstructured
 // LiveObjects reads managed resources from the warm cache using the same target keys as Sync.
 func (e *Engine) LiveObjects(app, namespace string, resources []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	target := StampTracking(app, resources)
-	if namespace != "" {
-		fillDefaultNamespace(target, namespace, e.clusterCache.IsNamespaced)
-	}
+	fillDefaultNamespace(target, namespace, e.clusterCache.IsNamespaced)
 	isManaged := appManaged(app)
 	live, err := e.clusterCache.GetManagedLiveObjs(target, isManaged)
 	if err != nil {

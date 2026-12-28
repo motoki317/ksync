@@ -29,9 +29,7 @@ const (
 // context with its own deadline: events, pod status and logs need API reads.
 func (e *Engine) Diagnose(ctx context.Context, app, namespace string, objects []*unstructured.Unstructured) []string {
 	target := StampTracking(app, objects)
-	if namespace != "" {
-		fillDefaultNamespace(target, namespace, e.clusterCache.IsNamespaced)
-	}
+	fillDefaultNamespace(target, namespace, e.clusterCache.IsNamespaced)
 	isManaged := appManaged(app)
 	lives, err := e.clusterCache.GetManagedLiveObjs(target, isManaged)
 	if err != nil {
