@@ -80,7 +80,7 @@ func New(kubeContext string, log logr.Logger) (*Engine, error) {
 		stop:         stop,
 		cfg:          cfg,
 		// NewEngine does not expose its default kubectl client.
-		kubectl: &kube.KubectlCmd{Log: log, Tracer: tracing.NopTracer{}},
+		kubectl: bindingKubectl{&kube.KubectlCmd{Log: log, Tracer: tracing.NopTracer{}}},
 		kclient: kclient,
 		log:     log,
 	}, nil
