@@ -162,15 +162,6 @@ var diffNoiseFields = [][]string{
 	{"status"},
 }
 
-func normalizeForDiff(obj *unstructured.Unstructured, stripLabel bool) *unstructured.Unstructured {
-	if obj == nil {
-		return nil
-	}
-	c := obj.DeepCopy()
-	stripDiffNoise(c, stripLabel)
-	return c
-}
-
 func stripDiffNoise(obj *unstructured.Unstructured, stripLabel bool) {
 	for _, path := range diffNoiseFields {
 		unstructured.RemoveNestedField(obj.Object, path...)
