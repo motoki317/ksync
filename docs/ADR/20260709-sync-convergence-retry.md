@@ -84,10 +84,10 @@ terminal and off it.
   resource is still not healthy.
 - **Distinct-event observability (D9).** A new UI-neutral `SyncOptions.OnRetry` fires on each
   failed attempt and once on recovery. The command layer renders it as: a transient live-row
-  countdown on a terminal (`retrying after apply failure (attempt 2, next in 2s)`), and a
+  countdown on a terminal (`retrying after sync failure (attempt 2, next in 2s)`), and a
   **committed** line for each *distinct* failure and for recovery in both a terminal's scrollback
-  and a CI log's stream (`⚠ shop  apply failed (attempt 1, retrying in 1s): <resource>: <error>`
-  on a terminal; `shop deploy [2.1s] │ apply failed …` off it). Distinct failures are deduped by
+  and a CI log's stream (`⚠ shop  sync failed (attempt 1, retrying in 1s): <resource>: <error>`
+  on a terminal; `shop deploy [2.1s] │ sync failed …` off it). Distinct failures are deduped by
   message, so a slow failure yields a few lines, not one per attempt; the committed deploy line
   gains a `(N retries)` suffix. The audience is a first-time user: every line names the resource
   and states what ksync is doing, with no engine jargon.

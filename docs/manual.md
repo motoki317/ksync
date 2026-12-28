@@ -2,7 +2,7 @@
 
 ## Task guides
 
-- [Install the binary](install.md), then [render your first app offline](quickstart.md).
+- [Install the binary](install.md), then [render your first app without a cluster](quickstart.md).
 - [Select apps and a context](../cmd/ksync/topics/config.md#select-apps-and-a-context), [activate a profile](../cmd/ksync/topics/config.md#select-a-profile-or-a-single-app), or [patch a machine-specific path](../cmd/ksync/topics/config.md#patch-a-machine-specific-path).
 - [Build from source](../cmd/ksync/topics/builds.md#build-an-image-from-source), [load images into the cluster](../cmd/ksync/topics/builds.md#load-images-into-a-cluster), or [share an image between apps](../cmd/ksync/topics/builds.md#share-an-image-between-apps).
 - [Build a group of images](../cmd/ksync/topics/builds.md#build-several-images-with-one-command) or [deploy a prebuilt tag](../cmd/ksync/topics/builds.md#deploy-a-prebuilt-tag).

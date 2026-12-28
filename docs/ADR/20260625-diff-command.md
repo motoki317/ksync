@@ -117,5 +117,5 @@ v1 exits 0 and only displays; a CI-gating `--exit-code` is deferred.
 
 # Notes
 
-- `diff` renders live by default (capability discovery), like `render`/`sync`/`images`;
-  `--offline-render` opts out (helm `lookup` charts will not resolve).
+- `diff` renders like `render`, `sync`, and `images`
+  ([20261228-argocd-sync-defaults](20261228-argocd-sync-defaults.md)).

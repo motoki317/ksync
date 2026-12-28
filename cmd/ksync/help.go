@@ -77,9 +77,8 @@ const renderLong = `Print the rendered manifests of the selected apps to stdout.
 render applies patches but does not build, so a built image shows the ref from the
 manifests, not a dev tag.
 
-For helmCharts, render uses the cluster by default, so helm lookup and capabilities
-work as they do in a sync. With --offline-render it needs no cluster. Helm lookup returns
-nothing; ksync still applies the app's patches.`
+An app with helmCharts needs the cluster: charts render for its Kubernetes version and
+API versions. An app without charts needs no cluster.`
 
 const renderExample = `  ksync render web > web.yaml`
 
@@ -117,18 +116,15 @@ var configTopic string
 var buildsTopic string
 
 const strategyTopic = `## Sync phases
-  Phase    Default                                   Opt-out
-  Render   helm renders charts against the cluster   clientRender: true (per app)
-                                                     --offline-render (per run)
+  Phase    Default                                   To change it
+  Render   helm template, for the cluster's          helmLookup: true (per app)
+           Kubernetes version and API versions
   Diff     dry-run apply on the apiserver            --client-diff (per run)
   Apply    server-side apply                         ServerSideApply=false in the
                                                      argocd.argoproj.io/sync-options
                                                      annotation (per resource)
   Prune    delete tracked resources that are no      --prune=false (per run)
            longer rendered
-
-The Render row matters only for helmCharts. ksync renders plain kustomize without the
-cluster.
 
 ## Safety
   - ksync labels each resource that it applies with ksync.dev/app: <app>. Prune and
@@ -139,35 +135,35 @@ cluster.
   - ksync takes over an existing resource with the same kind, namespace, and name, for
     example one from an earlier helm or kubectl deploy. It applies over it and adds its
     label.
-  - ksync creates a missing namespace that an app uses.
+  - ksync creates a missing namespace only for an app with createNamespace: true, and only
+    the app's own one. Declare any other with a kind: Namespace manifest.
   - ksync never labels, prunes, or deletes a Namespace or a CustomResourceDefinition,
     because that also deletes everything in the namespace or of that kind.
   - If an app renders nothing but still owns live resources, the sync fails instead of
     pruning them all.
 
 ## Retries
-  A sync retries each failed apply until the app is healthy or --timeout runs out, and
-  prints each failure and recovery. So a CRD that is still registering, or a webhook
-  that is not serving yet, heals by itself.
+  A sync retries until the app is healthy or --timeout runs out, and prints each failure
+  and recovery. So a CRD that is still registering, or a webhook that is not serving
+  yet, heals by itself.
+
+  If the diff fails for one resource, for example because it changes an immutable field,
+  that attempt applies nothing.
 
 ─── Advanced ──────────────────────────────────────────────
 
-## clientRender: true (per app)
-  By default, helm renders charts with --dry-run=server against the cluster, so the
-  cluster must know every kind. A chart that ships a CRD and resources of that kind
-  then fails with "no matches for kind" until the CRD exists. clientRender renders the
-  charts of the app client-side, as ArgoCD does. It still uses the version and API list
-  of the cluster, but helm lookup does not work.
-
-## --offline-render (per run)
-  Render charts with no cluster: plain helm template, where lookup returns nothing.
-  This overrides clientRender.
+## helmLookup: true (per app)
+  As in ArgoCD, the helm function lookup returns nothing, without an error. With
+  helmLookup, helm renders with --dry-run=server, and lookup reads the cluster. The
+  cluster must then know every kind: a chart that ships a CRD and resources of that kind
+  fails with "no matches for kind" until the CRD exists.
 
 ## --client-diff (per run)
   By default, the diff is a dry-run apply on the apiserver. It returns the object that
   the apiserver would store, so fields that the apiserver sets or drops are not drift.
   --client-diff diffs in-process. It is faster, but diff then shows such fields as a
-  change, and sync applies them every time.
+  change, and sync applies them every time. It also misses changes that the apiserver
+  rejects: sync then applies the other resources and fails.
 
 ## Output
   Set NO_COLOR to a non-empty value to turn color off.`
@@ -194,7 +190,7 @@ all hooks run again. --force always runs them all. Use it after a sync that time
 or that you stopped before its hooks ran.`
 
 const troubleshootingTopic = `## sync of "<app>" timed out
-  The app was not healthy within --timeout. Start with the last apply error and the
+  The app was not healthy within --timeout. Start with the last failure and the
   resources that the message names, then the Diagnostics block (warning events, pod
   logs). Common causes: a CRD that is never installed, a webhook that never starts, or a
   workload stuck in ErrImagePull or CrashLoopBackOff. If the app is only slow, raise
@@ -204,9 +200,25 @@ const troubleshootingTopic = `## sync of "<app>" timed out
   It cannot read metrics. Install a metrics server in the cluster, or leave the
   HorizontalPodAutoscaler out of the local manifests.
 
-## "roleRef: Invalid value" on a RoleBinding or ClusterRoleBinding
-  Kubernetes cannot change the roleRef of a binding. Delete the binding with kubectl,
-  then sync again.
+## "comparison failed; nothing applied this attempt"
+  The apiserver rejected a change to the resources that the message names. 'ksync diff'
+  prints the same errors without this prefix. Fix the
+  manifests. For an immutable field, such as the roleRef of a RoleBinding or the template
+  of a Job, delete the resource with kubectl, then sync again. If a new version of a CRD
+  adds the field that is "not declared in schema", run 'ksync sync --client-diff' once.
+  The argocd.argoproj.io/sync-options Replace=true,Force=true also need --client-diff.
+
+## namespaces "<name>" not found
+  For the app's own namespace, set createNamespace: true on the app in ksync.yaml. For
+  another one, add a kind: Namespace manifest to the app, or list the app that creates it
+  in needs.
+
+## A resource is Suspended
+  The sync waits until it resumes. If it is suspended on purpose, annotate it with
+  argocd.argoproj.io/ignore-healthcheck: "true".
+
+## A chart value is empty that should come from the cluster
+  The chart uses the helm function lookup. Set helmLookup: true on the app.
 
 ## Pods of a built image show ErrImagePull
   Check the exact image ref in the pod. For a dev tag, check that imageLoad put it in

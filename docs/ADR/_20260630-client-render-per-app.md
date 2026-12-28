@@ -1,13 +1,16 @@
 ---
 date: "2026-06-30"
 author: "motoki317"
-status: "accepted"
+status: "superseded"
 ---
+
+Superseded by [20261228-argocd-sync-defaults](20261228-argocd-sync-defaults.md): what
+`clientRender` did is the default.
 
 # Context
 
 ksync renders helm charts against the live cluster: the helm wrapper runs `helm template
---dry-run=server`, the one mode in which `helm lookup` resolves (ADR 20260614-live-cluster-helm-render).
+--dry-run=server`, the one mode in which `helm lookup` resolves (ADR _20260614-live-cluster-helm-render).
 The server-side dry-run has a side effect beyond enabling `lookup`: the apiserver maps every rendered
 resource. So an app whose chart ships a CRD together with custom resources of that kind — the shape
 ArgoCD deploys in a single Application with `includeCRDs: true` — fails to render with `no matches for
@@ -66,7 +69,7 @@ sync with the default diff converges). No per-app diff knob is introduced.
 - **Reuse the global offline render (plain helm, no capabilities) per app.** Rejected: this repo treats
   capabilities as correctness — the wrapper refuses to render rather than use static capabilities, since
   a version-gated template otherwise emits a removed apiVersion that fails to apply (ADR
-  20260614-live-cluster-helm-render). An app that renders on every sync with a cluster present should
+  _20260614-live-cluster-helm-render). An app that renders on every sync with a cluster present should
   keep capabilities. `--offline-render` drops them only because its job is to need no cluster.
 - **Name it `lookup: false` or `offlineRender: true`.** `lookup` names the side effect (the lost
   feature), not the render error a user hits, so it is undiscoverable from the symptom. `offlineRender`

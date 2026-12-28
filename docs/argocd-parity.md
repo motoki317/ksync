@@ -9,12 +9,18 @@ risks data loss or breaks documented behavior. List each difference and its reas
 [Differences](#differences). If you find an undocumented difference, remove it from the code.
 
 ksync behaves like an Argo CD Application with automated sync, `prune: true`, and the sync options
-`ServerSideApply=true`, `CreateNamespace=true`, and `ApplyOutOfSyncOnly=true`. The user-facing
-summary is in `ksync help strategy` and `ksync help hooks`.
+`ServerSideApply=true` and `ApplyOutOfSyncOnly=true`. An app with `createNamespace: true` also has
+`CreateNamespace=true`. The user-facing summary is in `ksync help strategy` and `ksync help hooks`.
 
 Source paths in this document are relative to the argo-cd repo. Both tools use the sync engine in
 `gitops-engine/` ([ADR
 20260612-gitops-engine-and-prune-safety](ADR/20260612-gitops-engine-and-prune-safety.md)).
+
+## Render
+
+- **Charts render as Argo CD renders them:** `helm template` with the Kubernetes version and the API
+  versions of the cluster. The Helm function `lookup` returns nothing, without an error. Source:
+  `util/kustomize/kustomize.go`.
 
 ## Hooks and waves
 
@@ -45,14 +51,25 @@ Source paths in this document are relative to the argo-cd repo. Both tools use t
   Lua scripts in `resource_customizations/` unchanged ([ADR
   20261228-argocd-health-scripts](ADR/20261228-argocd-health-scripts.md)). For example, a
   HorizontalPodAutoscaler is Degraded on a cluster without a metrics server.
+- **A suspended resource is not ready**, for example a paused Deployment. A CronJob with
+  `suspend: true` is Healthy.
 - **`argocd.argoproj.io/ignore-healthcheck: "true"`** leaves a resource out of the final health
   check, not out of the check between waves. Source: `controller/health.go`.
 
 ## Apply and prune
 
-- **A changed `roleRef` fails the sync.** `roleRef` is immutable. The live binding stays until the
-  user deletes it. The sync options `ServerSideApply=false` and
-  `Replace=true,Force=true` on the binding replace it, as in Argo CD.
+- **If the API server rejects a change to an existing resource, the sync applies nothing.** Before a
+  sync, a server-side apply in dry-run mode compares each resource that exists. An error is a
+  `ComparisonError` in Argo CD. `--client-diff` skips this dry run, as `ServerSideDiff=false` does.
+  Source: `controller/state.go`. Three cases:
+  - An immutable field, such as `roleRef`, cannot change, not even with `Replace=true,Force=true` on the
+    resource. With `--client-diff`, that option replaces the resource.
+  - An app cannot upgrade a CRD and use its new field in the same sync.
+  - A new resource gets no dry run. If the API server rejects one, the sync still
+    applies the others in the same wave.
+- **`createNamespace: true` creates only the app's own namespace, before all other resources.** If the
+  manifests hold that Namespace, the manifest is applied instead. Without the field, a missing
+  namespace fails the sync. Source: `controller/sync_namespace.go`.
 - **CustomResourceDefinitions are applied but never tracked**, so neither prune nor `destroy`
   deletes one. Deleting a CRD deletes every custom resource of its kind. Source:
   `reposerver/repository/repository.go`.
@@ -74,6 +91,7 @@ A local CLI forces these:
 | `ksync sync` applies only changed resources, and no wave waits for an unchanged one. In a sync with several steps, a later step can apply an unchanged resource again. | The same with `ApplyOutOfSyncOnly=true`, which is not the default. | The edit loop has a two-second target ([ADR](ADR/20260612-sync-performance.md)). |
 | Nothing reverts a manual change until the next sync. | `selfHeal` reverts it. | `sync` exits, and `watch` reacts to files. |
 | ksync has no settings from `argocd-cm`, an Application, or an AppProject: `resource.exclusions`, custom health scripts, app-level `ignoreDifferences`. | Configured per installation. | No Argo CD installation exists to supply these settings. |
+| No `managedNamespaceMetadata`. | It sets labels and annotations on the created namespace. | A `kind: Namespace` manifest does the same. |
 | `PreDelete` and `PostDelete` hooks never run. | They run when the app is deleted. | `destroy` works without a render, because the manifests can be gone. |
 | `destroy --yes` also confirms `Delete=confirm`. | The user confirms on the Application. | No Application object exists. |
 | `compare-options: IgnoreExtraneous` has no effect. | An extra resource alone does not start an automated sync. | Each run of `ksync sync` is a sync. |
@@ -87,12 +105,8 @@ These protect data:
 | Never prunes or deletes a Namespace. | Prunes a tracked one with all its contents. | Other apps can use the namespace. |
 | `destroy` keeps a resource with `Prune=false`. | Deleting the app deletes it. | The annotation marks the resource to keep. |
 
-These are documented behavior that people depend on. Changing one needs a decision by the
-maintainer:
+This one is a choice, and it is off by default:
 
-| ksync | Argo CD | Documented in |
+| ksync | Argo CD | Reason |
 |---|---|---|
-| Helm renders against the cluster, so `lookup` works. A chart that ships both a CRD and a resource of that kind needs `clientRender: true`. | Renders without the cluster. | [ADR](ADR/20260614-live-cluster-helm-render.md), `ksync help strategy` |
-| Creates every namespace that a resource names. | Creates only the destination namespace. A resource in another missing namespace fails. | [ADR](ADR/20260614-ensure-referenced-namespaces.md), `ksync help strategy` |
-| If the API server rejects the dry run of one resource, ksync still applies the others and then fails. | Reports a ComparisonError and applies nothing. | [ADR](ADR/20260625-server-side-diff-default.md) |
-| A suspended resource, such as a paused Deployment, counts as ready. | The app is Suspended. | [ADR](ADR/20260614-sync-health-gate.md) |
+| With `helmLookup: true`, Helm `lookup` reads the cluster. | `lookup` always returns nothing. | Local stacks use charts that need it, for example to find a Service address ([ADR](ADR/20261228-argocd-sync-defaults.md)). |

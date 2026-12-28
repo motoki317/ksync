@@ -84,6 +84,11 @@ Unique app name and tracking label value. Defaults to the directory name.
 
 Default namespace for resources without one.
 
+### apps.createNamespace
+
+At the start of a sync, create `apps.namespace` if it is missing, like the ArgoCD sync
+option `CreateNamespace=true`. The default is false. ksync never deletes a namespace.
+
 ### apps.needs
 
 Apps that must be healthy before this app syncs. Their builds can supply dev tags (see
@@ -97,10 +102,10 @@ Optional profile names used when no apps are named on the command line.
 
 Images to build from local source. See `ksync help builds` for the build fields.
 
-### apps.clientRender
+### apps.helmLookup
 
-Render this app’s Helm charts client-side. See `ksync help strategy` for capability
-discovery and lookup behavior.
+Let the Helm function `lookup` read the cluster. The default is false, and `lookup`
+returns nothing. See `ksync help strategy`.
 
 ### apps.patches
 

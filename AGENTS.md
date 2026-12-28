@@ -46,7 +46,7 @@ Reopen these constraints only with new evidence.
 - `cmd/ksync`: Cobra tree and flags in `cli.go`, operator manual in `help.go`. Keep the five help topics and test their references and example flags. Cluster operations (`sync`, `watch`, `destroy`, and `images --live`) use `signalContext`: cancel on the first Ctrl-C, exit on the second.
 - `internal/config`: validate `ksync.yaml`, app/profile selection and the context allowlist.
 - `internal/build`: fingerprint-based dev tags, build groups and image loading. Serialize loads; serialize a group's commands unless it sets `parallel: true`.
-- `internal/render`: krusty, patches and image injection. Keep byte parity with `kustomize build --enable-helm --load-restrictor LoadRestrictionsNone`. Live Helm wrappers belong in `cmd/ksync/helmlookup.go`.
+- `internal/render`: krusty, patches and image injection. Keep byte parity with `kustomize build --enable-helm --load-restrictor LoadRestrictionsNone`. The Helm wrapper for `helmLookup` belongs in `cmd/ksync/helmlookup.go`.
 - `internal/engine`: warm cache, server-side diff, apply, hooks, prune, namespace creation, health checks and retries. After a timeout or interrupted sync, verify diagnoses with the [diagnostic fixtures](testdata/diagnostics/README.md).
 - `internal/loop`: separate build and deploy schedulers. Build eagerly; deploy only after the build and `needs` are ready. Converge immediately, then prompt for interactive changes unless `--auto`. Inject `SyncFunc` and `BuildFunc` so tests need neither Docker nor Kubernetes.
 - `internal/schedule`: debounce, one run per app, parallelism, dependency gates, external build blocks and retry backoff. `internal/watch` maps recursive fsnotify events to apps and build entries.

@@ -1,8 +1,11 @@
 ---
 date: "2026-06-14"
 author: "motoki317"
-status: "accepted"
+status: "superseded"
 ---
+
+Superseded by [20261228-argocd-sync-defaults](20261228-argocd-sync-defaults.md): charts
+render without the cluster's objects, and `helmLookup: true` turns `lookup` on for one app.
 
 # Context
 
