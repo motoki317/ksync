@@ -81,8 +81,7 @@ For helmCharts, render uses the cluster by default, so helm lookup and capabilit
 work as they do in a sync. With --offline-render it needs no cluster. Helm lookup returns
 nothing; ksync still applies the app's patches.`
 
-const renderExample = `  ksync render web > web.yaml
-  ksync render --offline-render web    # no cluster needed`
+const renderExample = `  ksync render web > web.yaml`
 
 const imagesLong = `Print the images that the selected apps deploy, one per line, sorted and unique. Each
 is a full reference as containerd stores it (docker.io/library/redis:7, not redis:7),

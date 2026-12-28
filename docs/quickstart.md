@@ -3,7 +3,7 @@
 [Install ksync](install.md). From a copy of the [example directory](example/) in the repository, run:
 
 ```bash
-ksync render --offline-render shop
+ksync render shop
 ```
 
 The output includes a ConfigMap with `greeting: hello`. This step needs no cluster, Docker, or Helm. The example has just two files: [ksync.yaml](example/ksync.yaml) selects the app and its allowed context, and [apps/shop/kustomization.yaml](example/apps/shop/kustomization.yaml) generates the ConfigMap. Keep those relative paths if you copy the files into an empty directory.

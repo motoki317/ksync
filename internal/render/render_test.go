@@ -2,10 +2,7 @@ package render
 
 import (
 	"bytes"
-	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -305,59 +302,6 @@ func TestRender_ErrorMentionsDirectory(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "testdata/does-not-exist") {
 		t.Errorf("error %q does not mention the directory", err)
-	}
-}
-
-func TestOptionsHelmCommand_SelectsClientRenderCommand(t *testing.T) {
-	tests := []struct {
-		name         string
-		opts         Options
-		clientRender bool
-		want         string
-	}{
-		{"default uses HelmCommand", Options{HelmCommand: "lookup"}, false, "lookup"},
-		{"client without a client command falls back to HelmCommand", Options{HelmCommand: "lookup"}, true, "lookup"},
-		{"default ignores the client command", Options{HelmCommand: "lookup", ClientRenderCommand: "client"}, false, "lookup"},
-		{"client uses the client command", Options{HelmCommand: "lookup", ClientRenderCommand: "client"}, true, "client"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.opts.helmCommand(tt.clientRender); got != tt.want {
-				t.Errorf("helmCommand(%v) = %q, want %q", tt.clientRender, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRender_ClientRenderUsesClientRenderCommand(t *testing.T) {
-	requireBinary(t, "helm")
-	realHelm, err := exec.LookPath("helm")
-	if err != nil {
-		t.Fatalf("LookPath helm: %v", err)
-	}
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "which")
-	fakeHelm := func(tag string) string {
-		p := filepath.Join(dir, tag)
-		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = template ]; then printf '%%s\\n' %s >> %q; fi\nexec %q \"$@\"\n", tag, marker, realHelm)
-		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	opts := Options{HelmCommand: fakeHelm("LOOKUP"), ClientRenderCommand: fakeHelm("CLIENT")}
-	if _, err := New(opts).Render("testdata/helm-app", true); err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	got, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatalf("helm template was never invoked: %v", err)
-	}
-	if !strings.Contains(string(got), "CLIENT") {
-		t.Errorf("clientRender render did not use ClientRenderCommand; marker = %q", got)
-	}
-	if strings.Contains(string(got), "LOOKUP") {
-		t.Errorf("clientRender render also used the default HelmCommand; marker = %q", got)
 	}
 }
 

@@ -21,7 +21,7 @@ var helmExecNoise = regexp.MustCompile(`: unable to run: '.*' with env=\[.*\] \(
 
 var missingCRD = regexp.MustCompile(`no matches for kind "([^"]+)" in version "([^"]+)"`)
 
-func cleanRenderError(err error) error {
+func cleanRenderError(err error, helmLookup bool) error {
 	s := err.Error()
 	loc := helmExecNoise.FindStringIndex(s)
 	if loc == nil {
@@ -31,18 +31,10 @@ func cleanRenderError(err error) error {
 	if helmStderr == "" {
 		return err
 	}
-	return &helmRenderError{msg: actionableRenderMessage(helmStderr), raw: err}
-}
-
-func actionableRenderMessage(helmStderr string) string {
-	// A missing CRD and an unsupported built-in API version produce the same Helm error.
-	if m := missingCRD.FindStringSubmatch(helmStderr); m != nil {
-		return fmt.Sprintf(
-			"cluster cannot map %s (%s).\n"+
-				"fix: if this app's chart bundles the CRD, set `clientRender: true` to render its custom resources before the CRD exists; "+
-				"if the CRD comes from another app, install it first (apply the base layer); "+
-				"or render without a cluster: --offline-render",
-			m[1], m[2])
+	if helmLookup {
+		if m := missingCRD.FindStringSubmatch(helmStderr); m != nil {
+			helmStderr = fmt.Sprintf("cluster cannot map %s (%s). Remove `helmLookup: true` or install the CRD first.", m[1], m[2])
+		}
 	}
-	return helmStderr
+	return &helmRenderError{msg: helmStderr, raw: err}
 }

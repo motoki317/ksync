@@ -83,14 +83,7 @@ func resolveContext(cfg *config.Config, override string) (string, error) {
 	return kubeContext, nil
 }
 
-func renderContext(cfg *config.Config, override string, offline bool) (string, error) {
-	if offline {
-		return "", nil
-	}
-	return resolveContext(cfg, override)
-}
-
-func runRender(path, kctx *string, offline *bool, maxParallel *int, names, profiles []string) error {
+func runRender(path, kctx *string, maxParallel *int, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -99,11 +92,11 @@ func runRender(path, kctx *string, offline *bool, maxParallel *int, names, profi
 	if err != nil {
 		return err
 	}
-	kubeContext, err := renderContext(cfg, *kctx, *offline)
+	kubeContext, err := resolveContext(cfg, *kctx)
 	if err != nil {
 		return err
 	}
-	renderOpts, cleanup, err := renderOptions(kubeContext, *offline)
+	renderOpts, cleanup, err := renderOptions(kubeContext)
 	if err != nil {
 		return err
 	}
@@ -182,7 +175,7 @@ func setupLogging(verbose bool) (app, engineLog logr.Logger) {
 	return app, engineLog
 }
 
-func runSync(path, kctx *string, prune, force, verbose, offline, clientDiff *bool, timeout *time.Duration, maxParallel *int, images stringSlice, names, profiles []string) error {
+func runSync(path, kctx *string, prune, force, verbose, clientDiff *bool, timeout *time.Duration, maxParallel *int, images stringSlice, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -220,7 +213,7 @@ func runSync(path, kctx *string, prune, force, verbose, offline, clientDiff *boo
 	onRender := neededImageNotes(cfg, apps, overrides, os.Stderr)
 
 	out := ui.NewColors(os.Stderr)
-	renderOpts, cleanup, err := renderOptions(kubeContext, *offline)
+	renderOpts, cleanup, err := renderOptions(kubeContext)
 	if err != nil {
 		return err
 	}
@@ -362,7 +355,7 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 	return context.WithTimeout(ctx, d)
 }
 
-func runWatch(path, kctx *string, prune, auto, verbose, offline, clientDiff *bool, debounce, timeout *time.Duration, maxParallel *int, images stringSlice, names, profiles []string) error {
+func runWatch(path, kctx *string, prune, auto, verbose, clientDiff *bool, debounce, timeout *time.Duration, maxParallel *int, images stringSlice, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -384,7 +377,7 @@ func runWatch(path, kctx *string, prune, auto, verbose, offline, clientDiff *boo
 	if err != nil {
 		return err
 	}
-	renderOpts, cleanup, err := renderOptions(kubeContext, *offline)
+	renderOpts, cleanup, err := renderOptions(kubeContext)
 	if err != nil {
 		return err
 	}

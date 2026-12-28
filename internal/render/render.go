@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,18 +33,9 @@ var imageFieldSpecs = types.FsSlice{
 }
 
 type Options struct {
-	// HelmCommand defaults to helm on PATH.
-	HelmCommand string
-	// ClientRenderCommand templates charts with cluster capabilities but without lookup
-	// or server-side dry-run. If empty, client renders use HelmCommand.
-	ClientRenderCommand string
-}
-
-func (o Options) helmCommand(clientRender bool) string {
-	if clientRender && o.ClientRenderCommand != "" {
-		return o.ClientRenderCommand
-	}
-	return o.HelmCommand
+	HelmCommand, HelmLookupCommand string
+	KubeVersion                    string
+	APIVersions                    []string
 }
 
 type Result struct {
@@ -157,20 +149,26 @@ func New(opts Options) *Renderer {
 	return &Renderer{opts: opts}
 }
 
-// Render uses the client-render Helm command only for apps that request it.
-func (r *Renderer) Render(dir string, clientRender bool) (*Result, error) {
+func (r *Renderer) Render(dir string, helmLookup bool) (*Result, error) {
 	kOpts := krusty.MakeDefaultOptions()
 	// Match the CLI’s default ordering unless the kustomization sets sortOptions.
 	kOpts.Reorder = krusty.ReorderOptionUnspecified
 	// Shared Helm charts can live outside the kustomization root.
 	kOpts.LoadRestrictions = types.LoadRestrictionsNone
-	kOpts.PluginConfig.HelmConfig.Enabled = true
-	kOpts.PluginConfig.HelmConfig.Command = r.opts.helmCommand(clientRender)
+	helm := &kOpts.PluginConfig.HelmConfig
+	helm.Enabled = true
+	helm.Command = r.opts.HelmCommand
+	if helmLookup {
+		helm.Command = r.opts.HelmLookupCommand
+	}
+	helm.KubeVersion = r.opts.KubeVersion
+	// Kustomize decodes chart apiVersions into this slice, so parallel renders must not share it.
+	helm.ApiVersions = slices.Clone(r.opts.APIVersions)
 
 	// Krusty does not guarantee that callers can share a kustomizer across goroutines.
 	resMap, err := krusty.MakeKustomizer(kOpts).Run(filesys.MakeFsOnDisk(), dir)
 	if err != nil {
-		return nil, fmt.Errorf("rendering %s: %w", dir, cleanRenderError(err))
+		return nil, fmt.Errorf("rendering %s: %w", dir, cleanRenderError(err, helmLookup))
 	}
 
 	objs, err := objectsFromResMap(resMap)

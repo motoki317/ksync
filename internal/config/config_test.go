@@ -167,26 +167,6 @@ apps:
 	}
 }
 
-func TestParse_ClientRenderField(t *testing.T) {
-	yml := `
-allowedContexts: [docker-desktop]
-apps:
-  - path: apps/api-b
-    clientRender: true
-  - path: apps/shop
-`
-	cfg, err := Parse([]byte(yml), "/cfg")
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if !cfg.Apps[0].ClientRender {
-		t.Errorf("Apps[0].ClientRender = false, want true")
-	}
-	if cfg.Apps[1].ClientRender {
-		t.Errorf("Apps[1].ClientRender = true, want false (default)")
-	}
-}
-
 func TestParse_NamespaceField(t *testing.T) {
 	yml := `
 allowedContexts: [docker-desktop]
@@ -629,11 +609,11 @@ func TestParse_RejectsUnknownFields(t *testing.T) {
 allowedContexts: [docker-desktop]
 apps:
   - path: apps/api-b
-    need: [db]
+    clientRender: true
 `
 	_, err := Parse([]byte(yml), "/cfg")
-	if err == nil {
-		t.Fatal("Parse accepted an unknown field (typo \"need\"); strict parsing must reject it")
+	if err == nil || !strings.Contains(err.Error(), `unknown field "clientRender"`) {
+		t.Errorf("expected unknown clientRender field, got %v", err)
 	}
 }
 

@@ -9,7 +9,8 @@ import (
 )
 
 func TestQuickstartRendersOffline(t *testing.T) {
-	t.Setenv("KUBECONFIG", "/dev/null")
+	t.Setenv("KUBECONFIG", os.DevNull)
+	t.Setenv("PATH", t.TempDir())
 	t.Chdir("../../docs/example")
 	guide, err := os.ReadFile("../quickstart.md")
 	if err != nil {
@@ -17,7 +18,7 @@ func TestQuickstartRendersOffline(t *testing.T) {
 	}
 	_, block, ok := strings.Cut(string(guide), "```bash\n")
 	line, _, closed := strings.Cut(block, "\n```")
-	if !ok || !closed || !strings.HasPrefix(line, "ksync render --offline-render ") {
+	if !ok || !closed || line != "ksync render shop" {
 		t.Fatal("the first quickstart command must render offline")
 	}
 	readme, err := os.ReadFile("../../README.md")
