@@ -14,16 +14,14 @@ connects to a cluster (a kubeconfig usually also holds production contexts).
 
 # Decision
 
-- **Engine**: `github.com/argoproj/argo-cd/gitops-engine` (the monorepo path; the standalone
-  repo was archived Sep 2025). The nested module is untagged, so it is pinned at the commit of
-  an argo-cd release tag — currently **v3.4.3** → pseudo-version
-  `v0.0.0-20260528113041-1801122b4391`. Upgrades follow argo-cd releases, never `@master`.
-- **k8s.io/\* pinned to the engine's baseline** (v0.34.0). The engine's own go.mod replaces
-  k8s.io modules at that version; newer ones even fail to compile against it (kubectl's
-  scheme imports APIs that were removed since). ksync follows the engine's pin and moves only
-  when it moves.
+- **Engine**: `github.com/argoproj/argo-cd/gitops-engine/v3` (the monorepo path; the standalone
+  repo was archived Sep 2025). The module carries the argo-cd release tags, currently **v3.6.7**.
+  Upgrades follow argo-cd releases, never `@master`.
+- **k8s.io/\* pinned to the engine's baseline** (v0.37.0). The engine's own go.mod replaces
+  k8s.io modules at that version, and newer ones can fail to compile against it. ksync follows the
+  engine's pin and moves only when it moves.
 - **All engine usage lives in `internal/engine`** behind a small surface (`New`, `Sync`,
-  `Close`), so the v0.x API churn the monorepo explicitly reserves the right to is contained
+  `Close`), so the API churn the monorepo explicitly reserves the right to is contained
   in one package.
 - **Ownership = tracking label** `ksync.dev/app: <app-name>`, stamped on copies of the
   rendered objects at sync time. The cluster cache memoizes the label value per resource, and
@@ -45,9 +43,7 @@ connects to a cluster (a kubeconfig usually also holds production contexts).
 
 # Impact
 
-- The argo-cd pseudo-version pin is opaque to glance at; the release-tag mapping must be
-  recorded here/in commit messages on every bump.
-- k8s.io v0.34 means client-side feature gates newer than that are unavailable; acceptable
+- The k8s.io pin means client-side feature gates newer than that are unavailable; acceptable
   because the engine is the only serious k8s API consumer.
 - Label-based tracking puts ksync metadata on managed resources (visible in `--show-labels`);
   ArgoCD's annotation-based `trackingMethod` variant can be adopted later if label collisions

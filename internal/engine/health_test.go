@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -78,5 +80,41 @@ func TestResourceHealthFallsThroughForUnknownKind(t *testing.T) {
 	}
 	if h != nil {
 		t.Fatalf("want nil health (fall through to built-in), got %v", h)
+	}
+}
+
+func TestHPAHealthOverride(t *testing.T) {
+	healthy := &health.HealthStatus{Status: health.HealthStatusHealthy}
+	for _, tc := range []struct {
+		name, version, able string
+		want                *health.HealthStatus
+	}{
+		{"healthy without metrics", "v2", "True", healthy},
+		{"healthy without metrics in v1", "v1", "True", healthy},
+		{"not able to scale", "v2", "False", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "autoscaling/" + tc.version, "kind": "HorizontalPodAutoscaler"}}
+			conditions := []any{
+				map[string]any{"type": "AbleToScale", "status": tc.able},
+				map[string]any{"type": "ScalingActive", "status": "False", "reason": "InvalidSelector"},
+			}
+			if tc.version == "v1" {
+				data, err := json.Marshal(conditions)
+				if err != nil {
+					t.Fatal(err)
+				}
+				obj.SetAnnotations(map[string]string{"autoscaling.alpha.kubernetes.io/conditions": string(data)})
+			} else {
+				obj.Object["status"] = map[string]any{"conditions": conditions}
+			}
+			got, err := resourceHealth.GetResourceHealth(obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

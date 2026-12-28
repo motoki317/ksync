@@ -1,15 +1,17 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/diff"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/hook"
-	syncresource "github.com/argoproj/argo-cd/gitops-engine/pkg/sync/resource"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/hook"
+	syncresource "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/resource"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 )
@@ -57,7 +59,7 @@ type DiffOptions struct {
 }
 
 // Diff previews changes to already rendered resources without applying them or running hooks.
-func (e *Engine) Diff(app string, resources []*unstructured.Unstructured, opts DiffOptions) ([]ResourceDiff, error) {
+func (e *Engine) Diff(ctx context.Context, app string, resources []*unstructured.Unstructured, opts DiffOptions) ([]ResourceDiff, error) {
 	target := StampTracking(app, resources)
 	if opts.Namespace != "" {
 		fillDefaultNamespace(target, opts.Namespace, e.clusterCache.IsNamespaced)
@@ -73,7 +75,7 @@ func (e *Engine) Diff(app string, resources []*unstructured.Unstructured, opts D
 		return nil, err
 	}
 	defer cleanup()
-	return diffResources(rec, opts.Prune, d)
+	return diffResources(ctx, rec, opts.Prune, d)
 }
 
 // LiveObjects reads managed resources from the warm cache using the same target keys as Sync.
@@ -95,7 +97,7 @@ func (e *Engine) LiveObjects(app, namespace string, resources []*unstructured.Un
 }
 
 // A deletion can have Modified=false, so classify it by the missing target instead.
-func diffResources(rec sync.ReconciliationResult, prune bool, d *differ) ([]ResourceDiff, error) {
+func diffResources(ctx context.Context, rec sync.ReconciliationResult, prune bool, d *differ) ([]ResourceDiff, error) {
 	var out []ResourceDiff
 	for i := range rec.Target {
 		t, l := rec.Target[i], rec.Live[i]
@@ -105,7 +107,7 @@ func diffResources(rec sync.ReconciliationResult, prune bool, d *differ) ([]Reso
 		if t == nil && (!prune || pruningDisabled(l)) {
 			continue
 		}
-		dr, serverMasked, err := d.classify(t, l)
+		dr, err := d.classify(ctx, t, l)
 		if err != nil {
 			return nil, fmt.Errorf("diffing resource: %w", err)
 		}
@@ -121,22 +123,16 @@ func diffResources(rec sync.ReconciliationResult, prune bool, d *differ) ([]Reso
 			}
 			rd = newResourceDiff(kube.GetResourceKey(t), DiffUpdate)
 		}
-		// Base64 does not redact Secret values. Restrict HideSecretData to Secrets because
-		// it masks any data map, including ConfigMap data.
-		display := dr
-		if !serverMasked && (isSecret(t) || isSecret(l)) {
-			mt, ml, err := diff.HideSecretData(t, l, nil)
-			if err != nil {
-				return nil, fmt.Errorf("masking secret data: %w", err)
-			}
-			if display, err = diff.Diff(normalizeForDiff(mt, d.stripLabel), normalizeForDiff(ml, d.stripLabel), diff.WithLogr(d.log)); err != nil {
-				return nil, fmt.Errorf("diffing secret: %w", err)
+		if isSecret(t) || isSecret(l) {
+			if err := maskSecretDiff(dr); err != nil {
+				// NestedMap can quote the Secret value in its error.
+				return nil, fmt.Errorf("cannot mask Secret %s/%s", rd.Namespace, rd.Name)
 			}
 		}
-		if rd.Before, err = jsonToYAML(display.NormalizedLive); err != nil {
+		if rd.Before, err = jsonToYAML(dr.NormalizedLive); err != nil {
 			return nil, err
 		}
-		if rd.After, err = jsonToYAML(display.PredictedLive); err != nil {
+		if rd.After, err = jsonToYAML(dr.PredictedLive); err != nil {
 			return nil, err
 		}
 		out = append(out, rd)
@@ -213,4 +209,31 @@ func jsonToYAML(b []byte) (string, error) {
 		return "", fmt.Errorf("rendering diff as YAML: %w", err)
 	}
 	return string(y), nil
+}
+
+// Mask the prediction, not the input: the API server can change Secret data.
+func maskSecretDiff(dr *diff.DiffResult) error {
+	var predicted, live *unstructured.Unstructured
+	if err := json.Unmarshal(dr.PredictedLive, &predicted); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(dr.NormalizedLive, &live); err != nil {
+		return err
+	}
+	for _, obj := range []*unstructured.Unstructured{predicted, live} {
+		if obj == nil {
+			continue
+		}
+		// Shallow server-side creates and prunes skip the noise normalizer.
+		stripDiffNoise(obj, true)
+	}
+	predicted, live, err := diff.HideSecretData(predicted, live, nil)
+	if err != nil {
+		return err
+	}
+	if dr.PredictedLive, err = json.Marshal(predicted); err != nil {
+		return err
+	}
+	dr.NormalizedLive, err = json.Marshal(live)
+	return err
 }

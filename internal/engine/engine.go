@@ -5,10 +5,10 @@ package engine
 import (
 	"fmt"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/cache"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/engine"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/tracing"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/engine"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/tracing"
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
@@ -80,7 +80,7 @@ func New(kubeContext string, log logr.Logger) (*Engine, error) {
 		stop:         stop,
 		cfg:          cfg,
 		// NewEngine does not expose its default kubectl client.
-		kubectl: &kube.KubectlCmd{Log: log, Tracer: tracing.NopTracer{}},
+		kubectl: applyKubectl{&kube.KubectlCmd{Log: log, Tracer: tracing.NopTracer{}}},
 		kclient: kclient,
 		log:     log,
 	}, nil

@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/cache"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/diff"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/health"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/hook"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/hook"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -169,6 +169,8 @@ func (e *Engine) sync(ctx context.Context, app string, resources []*unstructured
 		defer cleanup()
 		ssd = d
 	}
+	// Cancel between cycles so interrupted applies do not skip hook cleanup or lose timeout diagnostics.
+	engineCtx := context.WithoutCancel(ctx)
 	conv := newConvergence(retryBase, retryCap)
 	recovered := false
 	miss := newMissingReapply()
@@ -186,9 +188,9 @@ converge:
 		recRes := sync.Reconcile(target, live, opts.Namespace, e.clusterCache)
 		var diffRes *diff.DiffResultList
 		if firstReconcile && ssd != nil {
-			diffRes, err = ssd.diffArray(recRes.Target, recRes.Live)
+			diffRes, err = ssd.diffArray(engineCtx, recRes.Target, recRes.Live)
 		} else {
-			diffRes, err = diff.DiffArray(recRes.Target, recRes.Live, diff.WithLogr(e.log))
+			diffRes, err = diff.DiffArray(engineCtx, recRes.Target, recRes.Live, diff.WithLogr(e.log))
 		}
 		if err != nil {
 			return results, fmt.Errorf("diffing %q: %w", app, err)
@@ -198,7 +200,7 @@ converge:
 			firstReconcile = false
 		}
 
-		syncCtx, cleanup, err := sync.NewSyncContext(revision, recRes, e.cfg, e.cfg, e.kubectl, opts.Namespace, e.clusterCache.GetOpenAPISchema(),
+		syncCtx, cleanup, err := sync.NewSyncContext(revision, recRes, e.cfg, e.cfg, e.kubectl, opts.Namespace,
 			sync.WithLogr(e.log),
 			sync.WithPrune(opts.Prune),
 			// Without a custom health check, a wave can advance as soon as its CR exists.
@@ -216,7 +218,7 @@ converge:
 		if err != nil {
 			return results, fmt.Errorf("preparing sync of %q: %w", app, err)
 		}
-		syncCtx.Sync()
+		syncCtx.Sync(engineCtx)
 		phase, message, results = syncCtx.GetState()
 		cleanup()
 

@@ -6,5 +6,22 @@
     "github>motoki317/manifest//.github/renovate/minimum-release-age.json5",
     "github>motoki317/manifest//.github/renovate/semantic-commits.json5",
     "github>motoki317/manifest//.github/renovate/commit-message.json5"
+  ],
+  "packageRules": [
+    {
+      "description": "A person merges engine updates, because CI has no cluster to test them on",
+      "matchPackageNames": ["github.com/argoproj/argo-cd/gitops-engine/**"],
+      "automerge": false
+    },
+    {
+      "description": "The engine pins the Kubernetes modules",
+      "matchPackageNames": ["k8s.io/**"],
+      "enabled": false
+    },
+    {
+      "description": "kustomize api 0.21.3 needs structured-merge-diff v7, but Kubernetes 0.37 uses v6. Remove this rule when the engine moves to Kubernetes 0.38",
+      "matchPackageNames": ["sigs.k8s.io/kustomize/**"],
+      "allowedVersions": "<0.21.3"
+    }
   ]
 }

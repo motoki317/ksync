@@ -1,28 +1,24 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// Use the same custom health checks for sync waves and the final gate.
-// A nil override result leaves the engine's built-in checks in effect.
-var resourceHealth health.HealthOverride = customResourceHealth{}
+type healthOverrides map[schema.GroupKind]func(*unstructured.Unstructured) *health.HealthStatus
 
-type crHealthFunc func(*unstructured.Unstructured) *health.HealthStatus
-
-// Port ArgoCD's resource_customizations health.lua checks so waves wait for the same resources.
-var crHealthChecks = map[schema.GroupKind]crHealthFunc{
+// Sync waves and the final gate must agree on readiness.
+var resourceHealth = healthOverrides{
+	{Group: "autoscaling", Kind: "HorizontalPodAutoscaler"}:        hpaHealth,
 	{Group: "elasticsearch.k8s.elastic.co", Kind: "Elasticsearch"}: eckElasticsearchHealth,
 }
 
-type customResourceHealth struct{}
-
-func (customResourceHealth) GetResourceHealth(obj *unstructured.Unstructured) (*health.HealthStatus, error) {
-	if fn := crHealthChecks[obj.GroupVersionKind().GroupKind()]; fn != nil {
+func (checks healthOverrides) GetResourceHealth(obj *unstructured.Unstructured) (*health.HealthStatus, error) {
+	if fn := checks[obj.GroupVersionKind().GroupKind()]; fn != nil {
 		return fn(obj), nil
 	}
 	return nil, nil
@@ -87,4 +83,25 @@ func eckElasticsearchHealth(obj *unstructured.Unstructured) *health.HealthStatus
 		return &health.HealthStatus{Status: health.HealthStatusDegraded, Message: "Elasticsearch phase is Invalid"}
 	}
 	return unknown
+}
+
+// Local clusters often lack metrics. The engine then reports a working HPA as Degraded.
+func hpaHealth(obj *unstructured.Unstructured) *health.HealthStatus {
+	var conditions []any
+	switch obj.GetAPIVersion() {
+	case "autoscaling/v1":
+		raw := obj.GetAnnotations()["autoscaling.alpha.kubernetes.io/conditions"]
+		if json.Unmarshal([]byte(raw), &conditions) != nil {
+			return nil
+		}
+	case "autoscaling/v2":
+		conditions, _, _ = unstructured.NestedSlice(obj.Object, "status", "conditions")
+	}
+	for _, condition := range conditions {
+		c, _ := condition.(map[string]any)
+		if c["type"] == "AbleToScale" && c["status"] == "True" {
+			return &health.HealthStatus{Status: health.HealthStatusHealthy}
+		}
+	}
+	return nil
 }

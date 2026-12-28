@@ -20,18 +20,15 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        # Match the Go version in go.mod.
-        buildGoModule = pkgs.buildGoModule.override { go = pkgs.go_1_26; };
+        goToolchain = pkgs.go_1_27;
+        buildGoModule = pkgs.buildGoModule.override { go = goToolchain; };
 
         version = self.shortRev or self.dirtyShortRev or "dev";
 
-        # Git-hook entrypoints. They delegate to the justfile recipes (the single
-        # source of truth for the project's commands) and only supply the toolchain
-        # on PATH. GOTOOLCHAIN=local pins go to the nix-provided go_1_26 (which
-        # satisfies go.mod) so no toolchain is fetched at hook time.
+        # Keep hooks on the dev shell toolchain without downloading Go at commit time.
         preCommitHook = pkgs.writeShellApplication {
           name = "ksync-pre-commit";
-          runtimeInputs = [ pkgs.go_1_26 pkgs.just ];
+          runtimeInputs = [ goToolchain pkgs.just ];
           text = ''
             export GOTOOLCHAIN=local
             just pre-commit
@@ -78,7 +75,7 @@
             # proxyVendor hashes downloaded modules rather than packages imported by source files,
             # so a source-only import change does not stale vendorHash.
             proxyVendor = true;
-            vendorHash = "sha256-6p+zigs5pWDtVlhbM80DXVMtiUZpTpL9yRo0/pOhAaw=";
+            vendorHash = "sha256-YJqNSOX1tckKGrebjUrXipsg5FAmEpQB7qzhRZG0EcE=";
             subPackages = [ "cmd/ksync" ];
             ldflags = [ "-s" "-w" "-X main.version=${version}" ];
             env.CGO_ENABLED = 0;
@@ -100,17 +97,12 @@
         devShells.default = pkgs.mkShell {
           inherit (preCommitCheck) shellHook;
           packages = (with pkgs; [
-            go_1_26
+            goToolchain
             gopls
             golangci-lint
             just
             kubectl
-            (kustomize.overrideAttrs (old: {
-              # Newer renderer libraries require newer Kubernetes modules or Go 1.27.
-              version = "5.8.1";
-              src = old.src.override { hash = "sha256-IFof+h6GBlI19ygufNvQ6HgwGbmS0xR5CmrFafknHf0="; };
-              vendorHash = "sha256-0nlI8QmZCzSZXlQKs5ZkAwrRMKaQUoFpDuj60gURlf8=";
-            }))
+            kustomize
             kubernetes-helm
           ]) ++ preCommitCheck.enabledPackages;
         };
