@@ -53,9 +53,9 @@ func TestPendingLines_GatesOnTargetHealthAndPresence(t *testing.T) {
 
 func TestPendingLines_ExcludesHooks(t *testing.T) {
 	hook := hookPod("api-b", "postsync-job", "Succeeded")
-	// The hook is NOT in lives (deleted after running) and the target carries
-	// only the hook — an empty result proves it does not hold the gate open.
-	got := statusLines(pending(appHealth, []*unstructured.Unstructured{hook}, map[kube.ResourceKey]*unstructured.Unstructured{}))
+	skipped := configMap("api-b", "unused")
+	skipped.SetAnnotations(map[string]string{"argocd.argoproj.io/hook": "Skip"})
+	got := statusLines(pending(appHealth, []*unstructured.Unstructured{hook, skipped}, nil))
 	if len(got) != 0 {
 		t.Errorf("pendingLines = %v, want none (hooks are excluded from the gate)", got)
 	}

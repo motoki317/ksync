@@ -337,7 +337,7 @@ func (e *Engine) pendingHealth(check healthCheck, target []*unstructured.Unstruc
 func pending(check healthCheck, target []*unstructured.Unstructured, lives map[kube.ResourceKey]*unstructured.Unstructured) []ResourceStatus {
 	var out []ResourceStatus
 	for _, t := range target {
-		if hook.IsHook(t) {
+		if hook.IsHook(t) || hook.Skip(t) {
 			continue
 		}
 		key := kube.GetResourceKey(t)
