@@ -38,7 +38,7 @@ func TestPendingLines_GatesOnTargetHealthAndPresence(t *testing.T) {
 	}
 	target := []*unstructured.Unstructured{healthy, progressing, settings, missing}
 
-	got := statusLines(pending(target, lives))
+	got := statusLines(pending(appHealth, target, lives))
 	if len(got) != 2 {
 		t.Fatalf("pendingLines = %v, want exactly the Progressing and the not-yet-created", got)
 	}
@@ -55,7 +55,7 @@ func TestPendingLines_ExcludesHooks(t *testing.T) {
 	hook := hookPod("api-b", "postsync-job", "Succeeded")
 	// The hook is NOT in lives (deleted after running) and the target carries
 	// only the hook — an empty result proves it does not hold the gate open.
-	got := statusLines(pending([]*unstructured.Unstructured{hook}, map[kube.ResourceKey]*unstructured.Unstructured{}))
+	got := statusLines(pending(appHealth, []*unstructured.Unstructured{hook}, map[kube.ResourceKey]*unstructured.Unstructured{}))
 	if len(got) != 0 {
 		t.Errorf("pendingLines = %v, want none (hooks are excluded from the gate)", got)
 	}
@@ -115,7 +115,7 @@ func TestPendingLines_EmptyWhenAllHealthy(t *testing.T) {
 		kube.GetResourceKey(a): a,
 		kube.GetResourceKey(b): b,
 	}
-	if got := statusLines(pending([]*unstructured.Unstructured{a, b}, lives)); len(got) != 0 {
+	if got := statusLines(pending(appHealth, []*unstructured.Unstructured{a, b}, lives)); len(got) != 0 {
 		t.Errorf("pendingLines = %v, want none (all healthy/no-health)", got)
 	}
 }
@@ -128,7 +128,7 @@ func (unavailableCache) GetManagedLiveObjs([]*unstructured.Unstructured, func(*c
 
 func TestPendingHealthCacheErrorHoldsGate(t *testing.T) {
 	e := &Engine{clusterCache: unavailableCache{}}
-	if len(e.pendingHealth(nil, nil)) == 0 {
+	if len(e.pendingHealth(appHealth, nil, nil)) == 0 {
 		t.Error("a live-state read error must not signal convergence")
 	}
 }
@@ -142,5 +142,24 @@ func TestUnhealthyStatusAssessmentErrorHoldsGate(t *testing.T) {
 	}
 	if rs, pending := unhealthyStatus(kube.GetResourceKey(obj), obj); !pending || rs.Status != "Unknown" {
 		t.Errorf("a health assessment error must hold the gate as Unknown: status=%q pending=%t", rs.Status, pending)
+	}
+}
+
+func TestIgnoreHealthCheckOnlyAffectsAppHealth(t *testing.T) {
+	pod := podObj("team-a", "api-b", "Failed", "")
+	target := []*unstructured.Unstructured{pod.DeepCopy()}
+	lives := map[kube.ResourceKey]*unstructured.Unstructured{kube.GetResourceKey(pod): pod}
+	pod.SetAnnotations(map[string]string{"argocd.argoproj.io/ignore-healthcheck": "true"})
+	if got := pending(appHealth, target, lives); len(got) != 0 {
+		t.Errorf("final gate blocked by ignored pod: %v", got)
+	}
+	if got := degradedLines(lives); len(got) != 0 {
+		t.Errorf("ignored pod degraded the app: %v", got)
+	}
+	if got := pending(unhealthyStatus, target, lives); len(got) != 1 {
+		t.Errorf("wave wait omitted ignored pod: %v", got)
+	}
+	if got := unhealthyStatuses(lives); len(got) != 1 || got[0].Name != pod.GetName() {
+		t.Errorf("wave timeout omitted ignored pod: %v", got)
 	}
 }

@@ -224,7 +224,7 @@ converge:
 
 		if !phase.Completed() {
 			if opts.OnWait != nil {
-				if p := e.pendingHealth(target, isManaged); len(p) > 0 {
+				if p := e.pendingHealth(unhealthyStatus, target, isManaged); len(p) > 0 {
 					opts.OnWait(p)
 				}
 			}
@@ -266,7 +266,7 @@ converge:
 
 		// The engine reports success when it applies the final wave. Dependents need that wave healthy.
 		for {
-			pending := e.pendingHealth(target, isManaged)
+			pending := e.pendingHealth(appHealth, target, isManaged)
 			if len(pending) == 0 {
 				return results, nil
 			}
@@ -315,17 +315,26 @@ func notConverged(ctx context.Context, timeoutErr error) error {
 	return ctx.Err()
 }
 
+type healthCheck func(kube.ResourceKey, *unstructured.Unstructured) (ResourceStatus, bool)
+
+func appHealth(key kube.ResourceKey, live *unstructured.Unstructured) (ResourceStatus, bool) {
+	if live.GetAnnotations()["argocd.argoproj.io/ignore-healthcheck"] == "true" {
+		return ResourceStatus{}, false
+	}
+	return unhealthyStatus(key, live)
+}
+
 // An unobserved target still holds the gate. Hooks are exempt because their
 // delete policy can remove them after success.
-func (e *Engine) pendingHealth(target []*unstructured.Unstructured, isManaged func(*cache.Resource) bool) []ResourceStatus {
+func (e *Engine) pendingHealth(check healthCheck, target []*unstructured.Unstructured, isManaged func(*cache.Resource) bool) []ResourceStatus {
 	lives, err := e.clusterCache.GetManagedLiveObjs(target, isManaged)
 	if err != nil {
 		return []ResourceStatus{{Name: "live state", Status: "Unknown", Message: fmt.Sprintf("reading live state: %v", err)}}
 	}
-	return pending(target, lives)
+	return pending(check, target, lives)
 }
 
-func pending(target []*unstructured.Unstructured, lives map[kube.ResourceKey]*unstructured.Unstructured) []ResourceStatus {
+func pending(check healthCheck, target []*unstructured.Unstructured, lives map[kube.ResourceKey]*unstructured.Unstructured) []ResourceStatus {
 	var out []ResourceStatus
 	for _, t := range target {
 		if hook.IsHook(t) {
@@ -340,7 +349,7 @@ func pending(target []*unstructured.Unstructured, lives map[kube.ResourceKey]*un
 			})
 			continue
 		}
-		if rs, ok := unhealthyStatus(key, live); ok {
+		if rs, ok := check(key, live); ok {
 			out = append(out, rs)
 		}
 	}
@@ -348,11 +357,7 @@ func pending(target []*unstructured.Unstructured, lives map[kube.ResourceKey]*un
 	return out
 }
 
-// unhealthyStatus returns the ResourceStatus for a live object whose health is
-// worse than Healthy/Suspended, or false when it is healthy or has no health
-// check (ConfigMap, Service, …) — those never hold a sync. An assessment error
-// fails closed: it is reported (true) rather than read as healthy, so a resource
-// ksync cannot evaluate holds the gate instead of letting it pass silently.
+// An assessment error must hold the gate rather than signal readiness.
 func unhealthyStatus(key kube.ResourceKey, live *unstructured.Unstructured) (ResourceStatus, bool) {
 	h, err := health.GetResourceHealth(live, resourceHealth)
 	if err != nil {
@@ -439,7 +444,7 @@ func (e *Engine) AppDegraded(app, namespace string, objects []*unstructured.Unst
 func degradedLines(lives map[kube.ResourceKey]*unstructured.Unstructured) []string {
 	var degraded []ResourceStatus
 	for key, obj := range lives {
-		if rs, ok := unhealthyStatus(key, obj); ok && rs.Status == string(health.HealthStatusDegraded) {
+		if rs, ok := appHealth(key, obj); ok && rs.Status == string(health.HealthStatusDegraded) {
 			degraded = append(degraded, rs)
 		}
 	}

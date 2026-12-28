@@ -124,7 +124,7 @@ func TestFillDefaultNamespace_RefillMatchesLiveOnceCRDRegisters(t *testing.T) {
 	if got := target[0].GetNamespace(); got != "" {
 		t.Fatalf("namespace before CRD registers = %q, want empty (kind not yet classifiable)", got)
 	}
-	if p := pending(target, lives); len(p) != 1 || p[0].Status != "Missing" {
+	if p := pending(appHealth, target, lives); len(p) != 1 || p[0].Status != "Missing" {
 		t.Fatalf("pending before re-fill = %+v, want the live object reported Missing (the bug)", p)
 	}
 
@@ -133,7 +133,7 @@ func TestFillDefaultNamespace_RefillMatchesLiveOnceCRDRegisters(t *testing.T) {
 	if got := target[0].GetNamespace(); got != "team-a" {
 		t.Fatalf("namespace after CRD registers = %q, want team-a (re-fill must apply)", got)
 	}
-	if p := pending(target, lives); len(p) != 0 {
+	if p := pending(appHealth, target, lives); len(p) != 0 {
 		t.Fatalf("pending after re-fill = %+v, want empty (a bare CR with no health check is healthy once matched)", p)
 	}
 }
