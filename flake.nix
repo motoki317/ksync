@@ -75,7 +75,7 @@
             # proxyVendor hashes downloaded modules rather than packages imported by source files,
             # so a source-only import change does not stale vendorHash.
             proxyVendor = true;
-            vendorHash = "sha256-YJqNSOX1tckKGrebjUrXipsg5FAmEpQB7qzhRZG0EcE=";
+            vendorHash = "sha256-TJjfM4t3SjRhQ/BN1j2C6/49YxjbWByEJqpvGU7GaII=";
             subPackages = [ "cmd/ksync" ];
             ldflags = [ "-s" "-w" "-X main.version=${version}" ];
             env.CGO_ENABLED = 0;

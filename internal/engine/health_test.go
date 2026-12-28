@@ -1,120 +1,84 @@
 package engine
 
 import (
-	"encoding/json"
+	"io/fs"
+	"path"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	customizations "github.com/argoproj/argo-cd/v3/resource_customizations"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 )
 
-func eckES(nodeCounts []int64, status map[string]interface{}) *unstructured.Unstructured {
-	nodeSets := make([]interface{}, len(nodeCounts))
-	for i, c := range nodeCounts {
-		nodeSets[i] = map[string]interface{}{"count": c}
+func TestArgoCDHealth(t *testing.T) {
+	read := func(t *testing.T, name string, dst any) {
+		t.Helper()
+		data, err := customizations.Embedded.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(data, dst); err != nil {
+			t.Fatal(err)
+		}
 	}
-	obj := map[string]interface{}{
-		"apiVersion": "elasticsearch.k8s.elastic.co/v1",
-		"kind":       "Elasticsearch",
-		"metadata":   map[string]interface{}{"name": "es", "namespace": "ns"},
-		"spec":       map[string]interface{}{"nodeSets": nodeSets},
+	files, err := fs.Glob(customizations.Embedded, "*/*/health_test.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("finding Argo CD health tests: %v", err)
 	}
-	if status != nil {
-		obj["status"] = status
-	}
-	return &unstructured.Unstructured{Object: obj}
-}
-
-func TestEckElasticsearchHealth(t *testing.T) {
-	cases := []struct {
-		name string
-		obj  *unstructured.Unstructured
-		want health.HealthStatusCode
-	}{
-		{"no status yet", eckES([]int64{3}, nil), health.HealthStatusUnknown},
-		{"availableNodes absent", eckES([]int64{3}, map[string]interface{}{"phase": "Ready"}), health.HealthStatusUnknown},
-		{"fewer nodes than desired", eckES([]int64{2, 1}, map[string]interface{}{"availableNodes": int64(1)}), health.HealthStatusProgressing},
-		{"ready green", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Ready", "health": "green"}), health.HealthStatusHealthy},
-		{"ready yellow", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Ready", "health": "yellow"}), health.HealthStatusProgressing},
-		{"ready red", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Ready", "health": "red"}), health.HealthStatusDegraded},
-		{"applying changes", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "ApplyingChanges", "health": "green"}), health.HealthStatusProgressing},
-		{"migrating data", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "MigratingData", "health": "green"}), health.HealthStatusProgressing},
-		{"invalid", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Invalid", "health": "green"}), health.HealthStatusDegraded},
-		{"ready no colour", eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Ready"}), health.HealthStatusUnknown},
-		// After scale-down the operator can report more available nodes than desired.
-		{"more nodes than desired", eckES([]int64{1}, map[string]interface{}{"availableNodes": int64(2), "phase": "Ready", "health": "green"}), health.HealthStatusUnknown},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := eckElasticsearchHealth(tc.obj)
-			if got == nil {
-				t.Fatalf("got nil health status, want %s", tc.want)
+	for _, file := range files {
+		var suite struct {
+			Tests []struct {
+				InputPath    string
+				HealthStatus *health.HealthStatus
 			}
-			if got.Status != tc.want {
-				t.Errorf("status = %s, want %s (message: %q)", got.Status, tc.want, got.Message)
-			}
-		})
-	}
-}
-
-func TestEckElasticsearchHealthGatesUntilGreen(t *testing.T) {
-	green := eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(3), "phase": "Ready", "health": "green"})
-	if eckElasticsearchHealth(green).Status != health.HealthStatusHealthy {
-		t.Fatal("green cluster must be Healthy")
-	}
-	notReady := eckES([]int64{3}, map[string]interface{}{"availableNodes": int64(1)})
-	if eckElasticsearchHealth(notReady).Status == health.HealthStatusHealthy {
-		t.Fatal("a still-converging cluster must not read Healthy — the wave would not wait")
-	}
-}
-
-func TestResourceHealthFallsThroughForUnknownKind(t *testing.T) {
-	cm := &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]interface{}{"name": "c", "namespace": "ns"},
-	}}
-	h, err := resourceHealth.GetResourceHealth(cm)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if h != nil {
-		t.Fatalf("want nil health (fall through to built-in), got %v", h)
-	}
-}
-
-func TestHPAHealthOverride(t *testing.T) {
-	healthy := &health.HealthStatus{Status: health.HealthStatusHealthy}
-	for _, tc := range []struct {
-		name, version, able string
-		want                *health.HealthStatus
-	}{
-		{"healthy without metrics", "v2", "True", healthy},
-		{"healthy without metrics in v1", "v1", "True", healthy},
-		{"not able to scale", "v2", "False", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "autoscaling/" + tc.version, "kind": "HorizontalPodAutoscaler"}}
-			conditions := []any{
-				map[string]any{"type": "AbleToScale", "status": tc.able},
-				map[string]any{"type": "ScalingActive", "status": "False", "reason": "InvalidSelector"},
-			}
-			if tc.version == "v1" {
-				data, err := json.Marshal(conditions)
+		}
+		read(t, file, &suite)
+		for _, tc := range suite.Tests {
+			name := path.Join(path.Dir(file), tc.InputPath)
+			t.Run(name, func(t *testing.T) {
+				obj := &unstructured.Unstructured{}
+				read(t, name, obj)
+				got, err := resourceHealth.GetResourceHealth(obj)
 				if err != nil {
 					t.Fatal(err)
 				}
-				obj.SetAnnotations(map[string]string{"autoscaling.alpha.kubernetes.io/conditions": string(data)})
-			} else {
-				obj.Object["status"] = map[string]any{"conditions": conditions}
-			}
-			got, err := resourceHealth.GetResourceHealth(obj)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-		})
+				if !reflect.DeepEqual(got, tc.HealthStatus) {
+					t.Errorf("got %+v, want %+v", got, tc.HealthStatus)
+				}
+			})
+		}
+	}
+}
+
+func TestResourceHealthFallsThroughWithoutScript(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "AbleToScale", "status": "True"}}},
+	}}
+	if h, err := resourceHealth.GetResourceHealth(obj); err != nil || h != nil {
+		t.Fatalf("want no override, got %v, %v", h, err)
+	}
+}
+
+func TestEmptyHealthTable(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "spot.io/v1", "kind": "SpotDeployment"}}
+	h, err := resourceHealth.GetResourceHealth(obj)
+	if err != nil || h == nil || *h != (health.HealthStatus{}) {
+		t.Errorf("empty Lua result: got %+v, %v", h, err)
+	}
+	if rs, wait := unhealthyStatus(kube.GetResourceKey(obj), obj); wait {
+		t.Errorf("empty health blocked the app: %+v", rs)
+	}
+}
+
+func TestHealthErrorOmitsLuaStack(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition"}}
+	_, err := resourceHealth.GetResourceHealth(obj)
+	if err == nil || strings.Contains(err.Error(), "stack traceback") {
+		t.Errorf("want Lua error without stack, got %v", err)
 	}
 }
