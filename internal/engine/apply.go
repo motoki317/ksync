@@ -12,29 +12,36 @@ import (
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 )
 
-// The engine skips kubectl auth reconcile for server-side apply, but roleRef is immutable.
-type bindingKubectl struct{ kube.Kubectl }
+type applyKubectl struct{ kube.Kubectl }
 
-func (k bindingKubectl) ManageResources(cfg *rest.Config) (kube.ResourceOperations, func(), error) {
+func (k applyKubectl) ManageResources(cfg *rest.Config) (kube.ResourceOperations, func(), error) {
 	ops, cleanup, err := k.Kubectl.ManageResources(cfg)
 	if err != nil {
 		return nil, cleanup, err
 	}
-	return bindingOps{ops, k.Kubectl, cfg}, cleanup, nil
+	return applyOps{ops, k.Kubectl, cfg}, cleanup, nil
 }
 
-type bindingOps struct {
+type applyOps struct {
 	kube.ResourceOperations
 	client kube.Kubectl
 	cfg    *rest.Config
 }
 
-func (o bindingOps) ApplyResource(ctx context.Context, obj *unstructured.Unstructured, dryRun cmdutil.DryRunStrategy, force, validate, serverSide bool, manager string) (string, error) {
+func (o applyOps) ApplyResource(ctx context.Context, obj *unstructured.Unstructured, dryRun cmdutil.DryRunStrategy, force, validate, serverSide bool, manager string) (string, error) {
 	apply := func() (string, error) {
 		return o.ResourceOperations.ApplyResource(ctx, obj, dryRun, force, validate, serverSide, manager)
 	}
 	out, err := apply()
-	if err == nil || dryRun != cmdutil.DryRunNone || !serverSide {
+	if err == nil {
+		return out, nil
+	}
+	// Server-side apply never uses the client patch, whose errors can include entire Secrets.
+	if dryRun == cmdutil.DryRunClient && (strings.HasPrefix(err.Error(), "creating patch with:") || strings.HasPrefix(err.Error(), "applying patch locally:")) {
+		return "", nil
+	}
+	// The engine skips kubectl auth reconcile for server-side apply, but roleRef is immutable.
+	if dryRun != cmdutil.DryRunNone || !serverSide {
 		return out, err
 	}
 	gvk, name, ns := obj.GroupVersionKind(), obj.GetName(), obj.GetNamespace()

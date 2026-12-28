@@ -34,20 +34,25 @@ func (k *bindingClient) DeleteResource(_ context.Context, _ *rest.Config, gvk sc
 	return nil
 }
 
-func TestApplyBinding(t *testing.T) {
-	const immutable = `is invalid: roleRef: Invalid value: cannot change roleRef`
+func TestApplyResource(t *testing.T) {
+	const immutable = `RoleBinding "shop" is invalid: roleRef: Invalid value: cannot change roleRef`
 	for _, tc := range []struct {
 		name, kind, message string
 		dryRun              cmdutil.DryRunStrategy
-		protected, recreate bool
+		protected           bool
+		want                string
 	}{
-		{"changed", "RoleBinding", immutable, cmdutil.DryRunNone, false, true},
-		{"cluster", "ClusterRoleBinding", immutable, cmdutil.DryRunNone, false, true},
-		{"protected", "RoleBinding", immutable, cmdutil.DryRunNone, true, false},
-		{"unknown field", "RoleBinding", "strict decoding error: unknown field", cmdutil.DryRunNone, false, false},
-		{"multiple errors", "RoleBinding", "is invalid: [roleRef: Invalid value: cannot change roleRef, subjects: Invalid value]", cmdutil.DryRunNone, false, false},
-		{"invalid name", "RoleBinding", "is invalid: roleRef.name: Invalid value: bad name", cmdutil.DryRunNone, false, false},
-		{"dry run", "RoleBinding", immutable, cmdutil.DryRunServer, false, false},
+		{"changed", "RoleBinding", immutable, cmdutil.DryRunNone, false, "created"},
+		{"cluster", "ClusterRoleBinding", "Cluster" + immutable, cmdutil.DryRunNone, false, "created"},
+		{"protected", "RoleBinding", immutable, cmdutil.DryRunNone, true, "failure"},
+		{"unknown field", "RoleBinding", "strict decoding error: unknown field", cmdutil.DryRunNone, false, "failure"},
+		{"multiple errors", "RoleBinding", `RoleBinding "shop" is invalid: [roleRef: Invalid value: cannot change roleRef, subjects: Invalid value]`, cmdutil.DryRunNone, false, "failure"},
+		{"invalid name", "RoleBinding", `RoleBinding "shop" is invalid: roleRef.name: Invalid value: bad name`, cmdutil.DryRunNone, false, "failure"},
+		{"dry run", "RoleBinding", immutable, cmdutil.DryRunServer, false, "failure"},
+		{"build patch", "RoleBinding", "creating patch with:\noriginal:\n{}", cmdutil.DryRunClient, false, "ignored"},
+		{"apply locally", "RoleBinding", "applying patch locally: failed", cmdutil.DryRunClient, false, "ignored"},
+		{"validation", "RoleBinding", "validation failed", cmdutil.DryRunClient, false, "failure"},
+		{"real patch", "RoleBinding", "creating patch with:\noriginal:\n{}", cmdutil.DryRunNone, false, "failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := &unstructured.Unstructured{}
@@ -63,21 +68,28 @@ func TestApplyBinding(t *testing.T) {
 			if tc.protected {
 				live.SetAnnotations(map[string]string{rbacv1.AutoUpdateAnnotationKey: "false"})
 			}
-			failure := errors.New(tc.kind + ` "shop" ` + tc.message)
+			failure := errors.New(tc.message)
 			client := &bindingClient{live: live}
 			client.ops = &kubetest.MockResourceOps{ExecuteForDryRun: true, Commands: map[string]kubetest.KubectlOutput{"shop": {Err: failure}}}
-			ops, cleanup, err := (bindingKubectl{client}).ManageResources(nil)
+			ops, cleanup, err := (applyKubectl{client}).ManageResources(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer cleanup()
-			out, err := ops.ApplyResource(t.Context(), target, tc.dryRun, false, true, true, fieldManager)
-			if tc.recreate {
+			out, err := ops.ApplyResource(t.Context(), target, tc.dryRun, false, true, tc.dryRun != cmdutil.DryRunClient, fieldManager)
+			switch tc.want {
+			case "created":
 				if err != nil || out != "created" {
 					t.Fatalf("want recreated binding, got %q, %v", out, err)
 				}
-			} else if client.deleted || err != failure {
-				t.Fatalf("want original failure without deletion, got deleted=%v, err=%v", client.deleted, err)
+			case "ignored":
+				if client.deleted || err != nil || out != "" {
+					t.Fatalf("want empty success without deletion, got deleted=%v, out=%q, err=%v", client.deleted, out, err)
+				}
+			default:
+				if client.deleted || err != failure {
+					t.Fatalf("want original failure without deletion, got deleted=%v, err=%v", client.deleted, err)
+				}
 			}
 		})
 	}
