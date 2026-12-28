@@ -11,6 +11,7 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/tracing"
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -26,19 +27,19 @@ type resourceInfo struct {
 	app string
 }
 
-// Deleting even a labeled Namespace would also delete other apps' resources inside it.
+// Deleting a Namespace or CRD can cascade to resources owned by other apps.
 func appManaged(app string) func(*cache.Resource) bool {
 	return func(r *cache.Resource) bool {
 		info, ok := r.Info.(*resourceInfo)
 		if !ok || info.app != app {
 			return false
 		}
-		return !isNamespace(r.ResourceKey())
+		return trackable(r.Ref.GroupVersionKind())
 	}
 }
 
-func isNamespace(k kube.ResourceKey) bool {
-	return k.Group == "" && k.Kind == "Namespace"
+func trackable(k schema.GroupVersionKind) bool {
+	return !(k.Group == "" && k.Kind == "Namespace") && !kube.IsCRDGroupVersionKind(k)
 }
 
 type Engine struct {
@@ -61,8 +62,8 @@ func New(kubeContext string, log logr.Logger) (*Engine, error) {
 		cache.SetLogr(log),
 		cache.SetPopulateResourceInfoHandler(func(un *unstructured.Unstructured, _ bool) (any, bool) {
 			app := un.GetLabels()[TrackingLabel]
-			// Only cache full manifests for tracked resources to bound memory use.
-			return &resourceInfo{app: app}, app != ""
+			// Untracked CRDs still need health polls without a GET per poll.
+			return &resourceInfo{app: app}, app != "" || kube.IsCRD(un)
 		}),
 	)
 	// Run warms the cache and returns its invalidation function for Close.
