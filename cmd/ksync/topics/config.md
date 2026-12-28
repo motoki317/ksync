@@ -15,6 +15,7 @@ apps:
   - name: api
     path: apps/api
     namespace: shop
+    createNamespace: true
     needs:
       - db
     build:
@@ -24,6 +25,7 @@ apps:
   - name: db
     path: apps/postgres
     namespace: shop
+    createNamespace: true
 ```
 
 With this file, `ksync diff` targets `docker-desktop`. For a live run you need a local

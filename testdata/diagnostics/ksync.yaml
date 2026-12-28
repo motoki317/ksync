@@ -4,30 +4,40 @@ apps:
   - name: crashloop
     path: crashloop
     namespace: diag-crashloop
+    createNamespace: true
   - name: badimage
     path: badimage
     namespace: diag-badimage
+    createNamespace: true
   - name: unschedulable
     path: unschedulable
     namespace: diag-unschedulable
+    createNamespace: true
   - name: badconfig
     path: badconfig
     namespace: diag-badconfig
+    createNamespace: true
   - name: readiness
     path: readiness
     namespace: diag-readiness
+    createNamespace: true
   - name: oom
     path: oom
     namespace: diag-oom
+    createNamespace: true
   - name: jobfail
     path: jobfail
     namespace: diag-jobfail
+    createNamespace: true
   - name: initfail
     path: initfail
     namespace: diag-initfail
+    createNamespace: true
   - name: multicontainer
     path: multicontainer
     namespace: diag-multicontainer
+    createNamespace: true
   - name: quota
     path: quota
     namespace: diag-quota
+    createNamespace: true
