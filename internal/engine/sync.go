@@ -217,6 +217,7 @@ converge:
 			firstReconcile = false
 		}
 
+		refresh := operationRefresh
 		syncCtx, cleanup, err := sync.NewSyncContext(revision, recRes, e.cfg, e.cfg, e.kubectl, opts.Namespace,
 			sync.WithLogr(e.log),
 			sync.WithPrune(opts.Prune),
@@ -229,6 +230,13 @@ converge:
 			// ApplyOutOfSyncOnly avoids API calls for unchanged resources.
 			sync.WithResourceModificationChecker(true, diffRes),
 			sync.WithSkipHooks(skipHooks),
+			sync.WithSyncWaveHook(func(_ common.SyncPhase, _ int, final bool) error {
+				// Give controllers time to observe the new spec before the next wave checks health.
+				if !final {
+					refresh = 2 * time.Second
+				}
+				return nil
+			}),
 			// Preserve completed tasks across reconciles so hooks do not run twice.
 			sync.WithInitialState(phase, message, results, startedAt),
 		)
@@ -240,12 +248,12 @@ converge:
 		cleanup()
 
 		if !phase.Completed() {
-			if opts.OnWait != nil {
+			if refresh == operationRefresh && opts.OnWait != nil {
 				if p := e.pendingHealth(unhealthyStatus, target, isManaged); len(p) > 0 {
 					opts.OnWait(p)
 				}
 			}
-			if err := interruptibleWait(ctx, operationRefresh, func() error {
+			if err := interruptibleWait(ctx, refresh, func() error {
 				return notConverged(ctx, e.timeoutError(app, target, isManaged, conv.retries, conv.lastReason))
 			}); err != nil {
 				return results, err

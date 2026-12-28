@@ -3,14 +3,13 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"time"
-
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
 	sync "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
@@ -212,7 +211,9 @@ func (c podCache) GetManagedLiveObjs([]*unstructured.Unstructured, func(*cache.R
 }
 
 func podEngine(t *testing.T, live func() *unstructured.Unstructured) *Engine {
-	return &Engine{cfg: &rest.Config{Host: discoveryServer(t).URL}, clusterCache: podCache{live: live}, kubectl: &kubetest.MockKubectlCmd{}}
+	return &Engine{cfg: &rest.Config{Host: discoveryServer(t).URL}, clusterCache: podCache{live: live}, kubectl: (&kubetest.MockKubectlCmd{}).WithGetResourceFunc(func(context.Context, *rest.Config, schema.GroupVersionKind, string, string) (*unstructured.Unstructured, error) {
+		return &unstructured.Unstructured{}, nil
+	})}
 }
 
 type hookKubectl struct {
@@ -264,5 +265,29 @@ func TestDestroyRetention(t *testing.T) {
 		if results.Pruned != tc.pruned {
 			t.Errorf("destroy with %v: %+v", tc.annotations, results)
 		}
+	}
+}
+
+func TestSyncWaitsBetweenWaves(t *testing.T) {
+	first := contractPod()
+	first.SetName("first")
+	first.SetAnnotations(map[string]string{"argocd.argoproj.io/sync-wave": "-1"})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var start time.Time
+	e := podEngine(t, func() *unstructured.Unstructured {
+		if start.IsZero() {
+			start = time.Now()
+		} else {
+			if elapsed := time.Since(start); elapsed < 2*time.Second {
+				t.Errorf("read next wave after %v", elapsed)
+			}
+			cancel()
+		}
+		return contractPod()
+	})
+	results, err := e.sync(ctx, "shop", []*unstructured.Unstructured{first, contractPod()}, SyncOptions{Namespace: contractNamespace, FailFast: true})
+	if err != context.Canceled {
+		t.Fatalf("expected cancellation after first wave, got %v: %v", err, results)
 	}
 }
