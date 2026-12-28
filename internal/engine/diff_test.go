@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
@@ -52,7 +53,7 @@ func pair(target, live *unstructured.Unstructured) [2]*unstructured.Unstructured
 }
 
 func clientDiffer() *differ {
-	return &differ{serverSide: false, stripLabel: true, log: logr.Discard()}
+	return &differ{stripLabel: true, log: logr.Discard()}
 }
 
 func TestDiffResources_ClassifiesByReconciledPair(t *testing.T) {
@@ -186,9 +187,9 @@ func checkMaskedUpdate(t *testing.T, got ResourceDiff) {
 	}
 }
 
-type predictedSecret struct{ *unstructured.Unstructured }
+type prediction struct{ *unstructured.Unstructured }
 
-func (p predictedSecret) Run(context.Context, *unstructured.Unstructured, string) (string, error) {
+func (p prediction) Run(context.Context, *unstructured.Unstructured, string) (string, error) {
 	b, err := p.MarshalJSON()
 	return string(b), err
 }
@@ -196,10 +197,10 @@ func (p predictedSecret) Run(context.Context, *unstructured.Unstructured, string
 func TestDiffResources_ServerSideSecretUpdate(t *testing.T) {
 	live := secretWithData("team-a", "creds", map[string]string{"password": "b2xk"})
 	predicted := secretWithData("team-a", "creds", map[string]string{"password": "bmV3LXZhbHVl"})
-	d := &differ{serverSide: true, serverOpts: []diff.Option{
+	d := &differ{serverOpts: []diff.Option{
 		diff.WithServerSideDiff(true),
 		diff.WithIgnoreMutationWebhook(false),
-		diff.WithServerSideDryRunner(predictedSecret{predicted}),
+		diff.WithServerSideDryRunner(prediction{predicted}),
 	}}
 	// Only the dry-run prediction changes, so a client-side fallback cannot pass.
 	got, err := diffResources(t.Context(), reconciled(pair(live.DeepCopy(), live)), true, d)
@@ -215,7 +216,7 @@ func TestDiffResources_ServerSideSecretUpdate(t *testing.T) {
 func TestDiffResources_ServerSideSecretPrune(t *testing.T) {
 	live := secretWithData("team-a", "creds", map[string]string{"password": "b2xk"})
 	live.SetLabels(map[string]string{TrackingLabel: "shop"})
-	d := &differ{serverSide: true, stripLabel: true, serverOpts: []diff.Option{diff.WithServerSideDiff(true)}}
+	d := &differ{stripLabel: true, serverOpts: []diff.Option{diff.WithServerSideDiff(true)}}
 	got, err := diffResources(t.Context(), reconciled(pair(nil, live)), true, d)
 	if err != nil {
 		t.Fatal(err)
@@ -223,5 +224,39 @@ func TestDiffResources_ServerSideSecretPrune(t *testing.T) {
 	if len(got) != 1 || got[0].Type != DiffPrune || got[0].After != "" ||
 		!strings.Contains(got[0].Before, "++++++++") || strings.Contains(got[0].Before, "b2xk") || strings.Contains(got[0].Before, TrackingLabel) {
 		t.Fatalf("want a masked deletion without the tracking label, got %+v", got)
+	}
+}
+
+func TestIgnoreDifferences(t *testing.T) {
+	target := contractPod()
+	target.SetAnnotations(map[string]string{"argocd.argoproj.io/ignore-differences": "jsonPointers: [/missing, /spec/containers/0/image, /metadata/labels/team~1size]"})
+	live := target.DeepCopy()
+	live.SetLabels(map[string]string{TrackingLabel: "shop", "team/size": "large"})
+	live.Object["spec"] = map[string]any{"containers": []any{map[string]any{"name": "app", "image": "example.com/shop:old"}}}
+	live.Object["status"] = map[string]any{"phase": "Succeeded"}
+	e := podEngine(t, live.DeepCopy)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if results, err := e.sync(ctx, "shop", []*unstructured.Unstructured{target}, SyncOptions{Namespace: contractNamespace, FailFast: true}); err != nil || len(results) != 0 {
+		t.Errorf("applied ignored drift: %v, %v", results, err)
+	}
+	server := &differ{stripLabel: true, serverOpts: []diff.Option{
+		diff.WithServerSideDiff(true),
+		diff.WithIgnoreMutationWebhook(false),
+		diff.WithServerSideDryRunner(prediction{target}),
+	}}
+	for _, d := range []*differ{clientDiffer(), server} {
+		target.SetLabels(map[string]string{"team/size": "small"})
+		rec := reconciled(pair(target, live))
+		if got, err := diffResources(t.Context(), rec, true, d); err != nil || len(got) != 0 {
+			t.Errorf("server=%t: ignored drift: %v, %v", len(d.serverOpts) > 0, got, err)
+		}
+		target.SetLabels(map[string]string{"extra": "yes"})
+		if got, err := diffResources(t.Context(), rec, true, d); err != nil || len(got) != 1 || strings.Contains(got[0].After, "image:") {
+			t.Errorf("server=%t: unrelated edit: %v, %v", len(d.serverOpts) > 0, got, err)
+		}
+	}
+	if b, _ := target.MarshalJSON(); !strings.Contains(string(b), "shop:dev") {
+		t.Error("ignored field removed from apply target")
 	}
 }

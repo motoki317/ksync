@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
-	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
@@ -163,15 +162,11 @@ func (e *Engine) sync(ctx context.Context, app string, resources []*unstructured
 	firstReconcile := true
 	// Later polls realign the diff as live objects change. A client diff avoids repeated dry-runs,
 	// though a later wave can harmlessly reapply a server-pruned field.
-	var ssd *differ
-	if opts.ServerSide {
-		d, cleanup, err := e.applyDiffer(true)
-		if err != nil {
-			return nil, err
-		}
-		defer cleanup()
-		ssd = d
+	d, cleanup, err := e.applyDiffer(opts.ServerSide)
+	if err != nil {
+		return nil, err
 	}
+	defer cleanup()
 	// Cancel between cycles so interrupted applies do not skip hook cleanup or lose timeout diagnostics.
 	engineCtx := context.WithoutCancel(ctx)
 	conv := newConvergence(retryBase, retryCap)
@@ -206,12 +201,7 @@ converge:
 			}
 		}
 		recRes := sync.Reconcile(target, live, opts.Namespace, e.clusterCache)
-		var diffRes *diff.DiffResultList
-		if firstReconcile && ssd != nil {
-			diffRes, err = ssd.diffArray(engineCtx, recRes.Target, recRes.Live)
-		} else {
-			diffRes, err = diff.DiffArray(engineCtx, recRes.Target, recRes.Live, diff.WithLogr(e.log))
-		}
+		diffRes, err := d.diffArray(engineCtx, recRes.Target, recRes.Live)
 		if err != nil {
 			return results, fmt.Errorf("diffing %q: %w", app, err)
 		}
@@ -222,6 +212,7 @@ converge:
 				}
 			}
 			skipHooks = !opts.Force && !diffRes.Modified && !hasDegradedHook(target, live)
+			d.serverOpts = nil
 			firstReconcile = false
 		}
 

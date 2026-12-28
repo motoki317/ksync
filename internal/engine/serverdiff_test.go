@@ -38,7 +38,8 @@ func TestClassify_TrackingLabelByContext(t *testing.T) {
 	if dr.Modified {
 		t.Error("diff display should hide a label-only adoption as noise")
 	}
-	normalized := normalizeForDiff(target, display.stripLabel)
+	normalized := target.DeepCopy()
+	stripDiffNoise(normalized, display.stripLabel)
 	if _, found, err := unstructured.NestedMap(normalized.Object, "metadata", "labels"); found || err != nil {
 		t.Errorf("removing the only tracking label must not leave an empty labels field: found=%v err=%v", found, err)
 	}
