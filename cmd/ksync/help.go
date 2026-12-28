@@ -101,8 +101,11 @@ const imagesExample = `  ksync images          # the images that the apps deploy
   ksync images --live   # also the images of running pods`
 
 const destroyLong = `Delete every resource that ksync tracks (label ksync.dev/app) for the selected apps,
-in reverse needs order. Namespaces are never deleted. destroy stops at the first app
-that fails. Without --yes, it prints the apps and the context, and deletes nothing.`
+in reverse needs order. destroy stops at the first app that fails. Without --yes, it
+prints the apps and the context, and deletes nothing.
+
+destroy keeps namespaces, CustomResourceDefinitions, and resources annotated with
+argocd.argoproj.io/sync-options: Delete=false or helm.sh/resource-policy: keep.`
 
 const destroyExample = `  ksync destroy web          # print what it targets, delete nothing
   ksync destroy web --yes    # delete the resources of web
@@ -137,8 +140,9 @@ cluster.
   - ksync takes over an existing resource with the same kind, namespace, and name, for
     example one from an earlier helm or kubectl deploy. It applies over it and adds its
     label.
-  - ksync creates a missing namespace that an app uses, but never labels, prunes, or
-    deletes a namespace.
+  - ksync creates a missing namespace that an app uses.
+  - ksync never labels, prunes, or deletes a Namespace or a CustomResourceDefinition,
+    because that also deletes everything in the namespace or of that kind.
   - If an app renders nothing but still owns live resources, the sync fails instead of
     pruning them all.
 
@@ -187,7 +191,8 @@ before it applies the next.
 
 Hooks run on every sync that changes something, not only on install. A sync with no
 change skips them, with two exceptions. If a hook is still failed from an earlier sync,
-all hooks run again. --force always runs them all.`
+all hooks run again. --force always runs them all. Use it after a sync that timed out
+or that you stopped before its hooks ran.`
 
 const troubleshootingTopic = `## sync of "<app>" timed out
   The app was not healthy within --timeout. Start with the last apply error and the
@@ -195,6 +200,14 @@ const troubleshootingTopic = `## sync of "<app>" timed out
   logs). Common causes: a CRD that is never installed, a webhook that never starts, or a
   workload stuck in ErrImagePull or CrashLoopBackOff. If the app is only slow, raise
   --timeout.
+
+## HorizontalPodAutoscaler is Degraded
+  It cannot read metrics. Install a metrics server in the cluster, or leave the
+  HorizontalPodAutoscaler out of the local manifests.
+
+## "roleRef: Invalid value" on a RoleBinding or ClusterRoleBinding
+  Kubernetes cannot change the roleRef of a binding. Delete the binding with kubectl,
+  then sync again.
 
 ## Pods of a built image show ErrImagePull
   Check the exact image ref in the pod. For a dev tag, check that imageLoad put it in

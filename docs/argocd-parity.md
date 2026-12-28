@@ -1,72 +1,98 @@
-# ArgoCD parity: the semantic contract
+# Argo CD parity: the semantic contract
 
-ksync must apply what production ArgoCD applies for the same manifests. The reference environment
-is the production ArgoCD setup that ksync was built to match. Each behavior below is checked against
-the source of gitops-engine, the ArgoCD sync engine that ksync uses
-([ADR 20260612-gitops-engine-and-prune-safety](ADR/20260612-gitops-engine-and-prune-safety.md)).
-The user-facing summary is `ksync help hooks`.
+ksync also serves as a local replacement for Argo CD. **A manifest that syncs, waits, or fails under
+Argo CD does the same under ksync on a local cluster.** The Argo CD version matches the
+`argoproj/argo-cd` modules in `go.mod`.
 
-Source paths are relative to the `gitops-engine` tree of the argo-cd monorepo, at the release pinned
-in `go.mod`.
+**The rule: follow Argo CD.** Keep a difference only if a local CLI requires it, or if removing it
+risks data loss or breaks documented behavior. List each difference and its reason under
+[Differences](#differences). If you find an undocumented difference, remove it from the code.
 
-## Hooks
+ksync behaves like an Argo CD Application with automated sync, `prune: true`, and the sync options
+`ServerSideApply=true`, `CreateNamespace=true`, and `ApplyOutOfSyncOnly=true`. The user-facing
+summary is in `ksync help strategy` and `ksync help hooks`.
 
-- **Hook detection does not depend on the source.** The engine reads annotations on the rendered
-  `unstructured.Unstructured` objects. It does not care whether Helm, kustomize, or plain YAML
-  produced them. `IsHook()` checks `argocd.argoproj.io/hook`. When that annotation is absent, it
-  falls back to `helm.sh/hook`, except the value `crd-install`. Source: `pkg/sync/hook/hook.go`,
-  `pkg/sync/hook/helm/hook.go`.
-- **Hook type mapping** (`pkg/sync/hook/helm/type.go`):
+Source paths in this document are relative to the argo-cd repo. Both tools use the sync engine in
+`gitops-engine/` ([ADR
+20260612-gitops-engine-and-prune-safety](ADR/20260612-gitops-engine-and-prune-safety.md)).
+
+## Hooks and waves
+
+- **Hook detection does not depend on the source.** The engine reads annotations on rendered objects
+  from Helm, kustomize, or plain YAML. `IsHook()` checks `argocd.argoproj.io/hook`. When that
+  annotation is absent, it falls back to `helm.sh/hook`, except for the value `crd-install`. Source:
+  `gitops-engine/pkg/sync/hook/`.
+- **Hook type mapping** (`gitops-engine/pkg/sync/hook/helm/type.go`):
   - `pre-install`, `pre-upgrade` → **PreSync**
   - `post-install`, `post-upgrade` → **PostSync**. It runs after the main apply succeeds and the
     resources are Healthy.
   - `crd-install` → a normal resource
-  - any other value (`test`, `pre-rollback`, `post-rollback`) → ignored. The object counts as a
-    hook but gets no sync phase, so the engine never applies it. Source: `pkg/sync/sync_phase.go`.
-- **Delete hooks are out of scope.** argo-cd's controller, not the engine, handles `pre-delete` and
-  `post-delete`, on app deletion only. Source: argo-cd `controller/hook.go`.
+  - any other value (`test`, `pre-rollback`, `post-rollback`) → ignored. The object counts as a hook
+    with no sync phase. The engine never applies it.
 - **When `argocd.argoproj.io/sync-wave` is absent, `helm.sh/hook-weight` is the sync wave**, even on
-  an object with an ArgoCD hook annotation. Source: `pkg/sync/syncwaves/waves.go`.
+  an object with an Argo CD hook annotation. Source: `gitops-engine/pkg/sync/syncwaves/waves.go`.
 - **`helm.sh/hook-delete-policy` maps one-to-one** (`before-hook-creation`, `hook-succeeded`,
-  `hook-failed`). The engine adds these to any `argocd.argoproj.io/hook-delete-policy` values on
-  the same object. With no policy, the default is `BeforeHookCreation`, as in Helm. Source:
-  `pkg/sync/hook/delete_policy.go`, `pkg/sync/hook/helm/delete_policy.go`.
-- **The difference from Helm that matters:** ArgoCD runs `post-install` hooks again on every sync
-  (PostSync phase), not only on the first install. The reference environment depends on this: its
-  post-install Jobs use `before-hook-creation,hook-succeeded` delete policies and run on each sync.
-- **A sync with no diff skips hooks**, as gitops-engine's own `Sync` does (`pkg/engine/engine.go`:
-  `WithSkipHooks(!diffRes.Modified)`). A Degraded hook still runs again, and `--force` runs every
-  hook, like an ArgoCD manual sync. See
-  [ADR 20260616-hook-rerun-on-failure](ADR/20260616-hook-rerun-on-failure.md).
+  `hook-failed`). The engine adds these to any `argocd.argoproj.io/hook-delete-policy` values on the
+  same object. When no policy is set, the default is `BeforeHookCreation`, as in Helm.
+- **Key difference from Helm:** `post-install` hooks run again on every sync that changes a
+  resource, not only on the first install.
+- **Between waves, ksync waits two seconds before it reads health.** This delay gives operators time
+  to react to the new spec. Source: `delayBetweenSyncWaves` in `controller/sync.go`.
 
-## Apply, ownership, prune
+## Health
 
-- **Server-side apply is an intended divergence.** Plain ArgoCD applies client-side unless an app
-  sets the `ServerSideApply=true` sync option (argo-cd `controller/sync.go`). The engine
-  applies server-side when the `WithServerSideApply` SyncOpt or the per-resource
-  `argocd.argoproj.io/sync-options: ServerSideApply=true` annotation is set
-  (`pkg/sync/sync_context.go`). The reference environment applies everything server-side, so ksync
-  always sets the SyncOpt. The `ServerSideApply=true` annotation therefore changes nothing in
-  ksync. The engine checks `ServerSideApply=false` first, so that annotation still applies one
-  resource client-side.
-- **A changed `roleRef` recreates the binding, an intended divergence.** `roleRef` is immutable, so
-  a server-side apply of a RoleBinding or ClusterRoleBinding with a new `roleRef` fails, and so does
-  the sync of an ArgoCD app with `ServerSideApply=true`: there, delete the binding yourself. ksync
-  deletes the live binding and applies the new one, so that a local edit deploys. It does not delete
-  a binding that has the annotation `rbac.authorization.kubernetes.io/autoupdate: "false"`.
-  Source: `ApplyResource` in `pkg/utils/kube/resource_ops.go`.
-- **An HPA without metrics is Healthy, an intended divergence.** ArgoCD holds the sync for 2 minutes
-  and then reports the HPA as Degraded, but a local cluster often has no metrics server. ksync
-  accepts every HPA whose `AbleToScale` condition is True. Source: `pkg/health/health_hpa.go`.
-- **Prune needs the managed set.** ArgoCD tracks ownership with the `app.kubernetes.io/instance`
-  label or the `argocd.argoproj.io/tracking-id` annotation. ksync stamps its own tracking label,
-  `ksync.dev/app: <app>`, and prunes only resources that carry it.
+- **Health checks are Argo CD's own.** ksync runs the checks in `gitops-engine/pkg/health` and the
+  Lua scripts in `resource_customizations/` unchanged ([ADR
+  20261228-argocd-health-scripts](ADR/20261228-argocd-health-scripts.md)). For example, a
+  HorizontalPodAutoscaler is Degraded on a cluster without a metrics server.
+- **`argocd.argoproj.io/ignore-healthcheck: "true"`** leaves a resource out of the final health
+  check, not out of the check between waves. Source: `controller/health.go`.
 
-## What the engine provides (so ksync does not build it)
+## Apply and prune
 
-- `pkg/engine`: orchestration
-- `pkg/sync`: hooks, waves, prune (reverse-wave order, `PruneLast`), delete policies, server-side
-  apply, sync options
-- `pkg/diff`: diffing
-- `pkg/health`: health per resource
-- `pkg/cache`: the live cluster-state cache with open watches
+- **A changed `roleRef` fails the sync.** `roleRef` is immutable. The live binding stays until the
+  user deletes it. The sync options `ServerSideApply=false` and
+  `Replace=true,Force=true` on the binding replace it, as in Argo CD.
+- **CustomResourceDefinitions are applied but never tracked**, so neither prune nor `destroy`
+  deletes one. Deleting a CRD deletes every custom resource of its kind. Source:
+  `reposerver/repository/repository.go`.
+- **`argocd.argoproj.io/ignore-differences`** leaves the fields that it names out of the diff. A
+  change to another field still applies the whole manifest. Source: `util/argo/diff/ignore.go`.
+- **`destroy` keeps a resource** with `argocd.argoproj.io/sync-options: Delete=false` or
+  `helm.sh/resource-policy: keep`. Source: `shouldBeDeleted` in `controller/appcontroller.go`.
+- **An empty render does not prune the whole app**, as with `allowEmpty: false`.
+
+## Differences
+
+A local CLI forces these:
+
+| ksync | Argo CD | Reason |
+|---|---|---|
+| A sync fails if the app is not healthy within `--timeout`. | The sync ends after the last wave, and the app stays Progressing or Degraded. | A command needs an exit code, and `needs` must know when a dependency is ready ([ADR](ADR/20260614-sync-health-gate.md)). |
+| A failed sync retries until `--timeout` and keeps the hooks that succeeded. | Each retry runs all hooks again, up to the retry limit. | No controller runs later, so the command retries by itself ([ADR](ADR/20260709-sync-convergence-retry.md)). |
+| After an incomplete sync, the next sync skips unrun hooks if nothing changed. A Degraded hook runs again. | The operation stays open and continues. | No state survives the process. `--force` runs every hook ([ADR](ADR/20260616-hook-rerun-on-failure.md)). |
+| `ksync sync` applies only changed resources, and no wave waits for an unchanged one. In a sync with several steps, a later step can apply an unchanged resource again. | The same with `ApplyOutOfSyncOnly=true`, which is not the default. | The edit loop has a two-second target ([ADR](ADR/20260612-sync-performance.md)). |
+| Nothing reverts a manual change until the next sync. | `selfHeal` reverts it. | `sync` exits, and `watch` reacts to files. |
+| ksync has no settings from `argocd-cm`, an Application, or an AppProject: `resource.exclusions`, custom health scripts, app-level `ignoreDifferences`. | Configured per installation. | No Argo CD installation exists to supply these settings. |
+| `PreDelete` and `PostDelete` hooks never run. | They run when the app is deleted. | `destroy` works without a render, because the manifests can be gone. |
+| `destroy --yes` also confirms `Delete=confirm`. | The user confirms on the Application. | No Application object exists. |
+| `compare-options: IgnoreExtraneous` has no effect. | An extra resource alone does not start an automated sync. | Each run of `ksync sync` is a sync. |
+| `Prune=confirm` never gets a confirmation, so the sync times out. | The user confirms on the Application. | No Application object exists. |
+
+These protect data:
+
+| ksync | Argo CD | Reason |
+|---|---|---|
+| Tracks with its own label, `ksync.dev/app: <app>`, in the whole cluster. | `argocd.argoproj.io/tracking-id` or `app.kubernetes.io/instance`. | Prevents either tool from pruning resources owned by the other. |
+| Never prunes or deletes a Namespace. | Prunes a tracked one with all its contents. | Other apps can use the namespace. |
+| `destroy` keeps a resource with `Prune=false`. | Deleting the app deletes it. | The annotation marks the resource to keep. |
+
+These are documented behavior that people depend on. Changing one needs a decision by the
+maintainer:
+
+| ksync | Argo CD | Documented in |
+|---|---|---|
+| Helm renders against the cluster, so `lookup` works. A chart that ships both a CRD and a resource of that kind needs `clientRender: true`. | Renders without the cluster. | [ADR](ADR/20260614-live-cluster-helm-render.md), `ksync help strategy` |
+| Creates every namespace that a resource names. | Creates only the destination namespace. A resource in another missing namespace fails. | [ADR](ADR/20260614-ensure-referenced-namespaces.md), `ksync help strategy` |
+| If the API server rejects the dry run of one resource, ksync still applies the others and then fails. | Reports a ComparisonError and applies nothing. | [ADR](ADR/20260625-server-side-diff-default.md) |
+| A suspended resource, such as a paused Deployment, counts as ready. | The app is Suspended. | [ADR](ADR/20260614-sync-health-gate.md) |

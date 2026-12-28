@@ -61,8 +61,7 @@ defaulting and pruning. `--client-diff` opts back into the in-process diff (on
   merge hid — e.g. an empty sub-object an operator co-manages that the rendered
   manifest does not declare, which SSA would remove. Such a resource now shows in
   `diff` and re-applies under `sync` (an apply the co-managing operator may undo).
-  A per-field ignore (ArgoCD-style `ignoreDifferences`) is the targeted remedy for
-  that noise and is deferred to a follow-up.
+  The annotation `argocd.argoproj.io/ignore-differences` is the targeted remedy for that noise.
 
 # Impact
 

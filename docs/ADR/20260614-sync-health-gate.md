@@ -46,8 +46,8 @@ fires and the error names what is still pending. The gate is `pendingHealth`/`pe
 - **Hooks excluded** (`hook.IsHook`): a hook Job with a delete policy is removed once it runs, so
   it is legitimately absent and must never hold the gate open. Hooks and health-gated waves were
   already awaited inside the apply loop.
-- **No-health kinds are ready once present** (ConfigMap, Service, CRD, custom resources): they have
-  no health check, so existence is convergence.
+- **Kinds without a health check are ready once present** (ConfigMap, ServiceAccount). Which kinds
+  have one: [20261228-argocd-health-scripts](20261228-argocd-health-scripts.md).
 
 `SyncOptions.OnWait(pending)` is invoked once per poll while the gate waits, driving a live
 "waiting for health" line in the CLI; an already-healthy sync returns without ever calling it.

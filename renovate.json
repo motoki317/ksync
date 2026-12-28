@@ -9,8 +9,9 @@
   ],
   "packageRules": [
     {
-      "description": "A person merges engine updates, because CI has no cluster to test them on",
-      "matchPackageNames": ["github.com/argoproj/argo-cd/gitops-engine/**"],
+      "description": "The engine and the health scripts come from one Argo CD release. A person merges the update, because CI has no cluster to test it on",
+      "matchPackageNames": ["github.com/argoproj/argo-cd/**"],
+      "groupName": "argo-cd",
       "automerge": false
     },
     {
