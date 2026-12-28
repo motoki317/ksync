@@ -127,7 +127,8 @@ func TestAddPodImages_BuiltRepos(t *testing.T) {
 
 const zeroDigest = "0000000000000000000000000000000000000000000000000000000000000000"
 
-func TestImagesOfflineReportsPatchedRef(t *testing.T) {
+func TestImagesReportsPatchedRef(t *testing.T) {
+	t.Setenv("KUBECONFIG", os.DevNull)
 	dir := t.TempDir()
 	for name, content := range map[string]string{
 		"kustomization.yaml": "resources: [pod.yaml]\n",
@@ -158,7 +159,7 @@ apps:
 	stdout := os.Stdout
 	os.Stdout = out
 	defer func() { os.Stdout = stdout }()
-	if err := executeKsync(t, "images", "--offline-render", "-f", filepath.Join(dir, "ksync.yaml")); err != nil {
+	if err := executeKsync(t, "images", "-f", filepath.Join(dir, "ksync.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(out.Name())

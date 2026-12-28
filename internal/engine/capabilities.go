@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"sort"
 
+	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/discovery"
 )
 
-// Helm v3 server dry-runs do not populate chart capabilities. Charts query both
-// group/version and group/version/Kind for the named context.
+// Charts use both group/version and group/version/Kind to select APIs the target cluster serves.
 func DiscoverCapabilities(kubeContext string) (apiVersions []string, kubeVersion string, err error) {
 	cfg, err := RESTConfig(kubeContext)
 	if err != nil {
@@ -18,7 +18,10 @@ func DiscoverCapabilities(kubeContext string) (apiVersions []string, kubeVersion
 	if err != nil {
 		return nil, "", err
 	}
+	return discoverCapabilities(dc)
+}
 
+func discoverCapabilities(dc discovery.DiscoveryInterface) (apiVersions []string, kubeVersion string, err error) {
 	_, lists, err := dc.ServerGroupsAndResources()
 	// Partial discovery returns usable resources alongside the failed groups.
 	if err != nil && !discovery.IsGroupDiscoveryFailedError(err) {
@@ -49,5 +52,10 @@ func DiscoverCapabilities(kubeContext string) (apiVersions []string, kubeVersion
 	if err != nil {
 		return nil, "", fmt.Errorf("discovering cluster Kubernetes version: %w", err)
 	}
-	return apiVersions, ver.GitVersion, nil
+	// Helm 3 treats a vendor suffix after a hyphen as a prerelease. Match Argo CD's repo server.
+	normalized, err := version.ParseGeneric(ver.GitVersion)
+	if err != nil {
+		return nil, "", fmt.Errorf("parsing cluster Kubernetes version: %w", err)
+	}
+	return apiVersions, normalized.String(), nil
 }

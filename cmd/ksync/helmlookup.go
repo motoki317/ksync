@@ -5,147 +5,62 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/motoki317/ksync/internal/engine"
 	"github.com/motoki317/ksync/internal/render"
 )
 
-const helmWrapperStart = `#!/bin/sh
+// Helm checks ownership even on a server dry run, but ksync manages the resources itself.
+const helmLookupWrapper = `#!/bin/sh
 if [ -n "$KSYNC_HELM_UNAVAILABLE" ]; then
-	echo "ksync: cannot render helm charts: $KSYNC_HELM_UNAVAILABLE" >&2
-	echo "ksync: install helm and ensure the cluster is reachable, or pass --offline-render" >&2
+	printf 'cannot render Helm charts: %s\n' "$KSYNC_HELM_UNAVAILABLE" >&2
 	exit 1
 fi
-if [ "$1" = "template" ]; then
-	shift
-`
-
-const helmWrapperEnd = `	[ -n "$KSYNC_KUBE_VERSION" ] && set -- "$@" --kube-version "$KSYNC_KUBE_VERSION"
-	if [ -n "$KSYNC_API_VERSIONS" ] && [ -f "$KSYNC_API_VERSIONS" ]; then
-		while IFS= read -r v; do
-			[ -n "$v" ] && set -- "$@" --api-versions "$v"
-		done < "$KSYNC_API_VERSIONS"
-	fi
-	exec "$KSYNC_HELM" template "$@"
+if [ "$1" = template ]; then
+	set -- "$@" --dry-run=server --take-ownership --kube-context "$KSYNC_KUBE_CONTEXT"
 fi
 exec "$KSYNC_HELM" "$@"
 `
 
-// helmLookupWrapper is a drop-in `helm` shim handed to kustomize's helmCharts
-// inflation. For `template` it adds the flags that make `lookup` resolve against
-// the live cluster; every other helm subcommand (version, pull, …) passes
-// straight through. ksync only ever runs against a local dev cluster, so
-// rendering against it is always available and is the default — it is what lets
-// charts that read live Services at template time (a common helm-but-not-GitOps
-// pattern) render at all.
-//
-//   - --dry-run=server: simulate server-side (no writes), which is the only mode
-//     in which helm's `lookup` reaches the cluster (plain `helm template`
-//     returns empty and a chart that `fail`s on a missing lookup never renders).
-//   - --take-ownership: skip the install-time check that existing objects carry
-//     Helm's ownership labels. ksync's resources are SSA-managed under its own
-//     tracking label, not Helm's, so without this the server dry-run aborts with
-//     "cannot be imported into the current release" once an app is deployed.
-//   - --kube-version / --api-versions: the cluster's real Kubernetes version and
-//     API set, so version-gated templates (a PDB's
-//     `.Capabilities.APIVersions.Has "policy/v1/PodDisruptionBudget"`) resolve
-//     for the actual target. Helm v3 does NOT fill these from --dry-run=server —
-//     without them it leaves Capabilities at static defaults and a chart silently
-//     renders a removed apiVersion that fails to apply. The api-versions list is
-//     long, so it is read from a file (one per line) rather than baked into args.
-//
-// The real helm path, the context, the version, and the api-versions file all
-// arrive via env vars, never interpolated into the script, so any value can
-// carry any character without becoming shell injection. ksync sets them in its
-// own process; kustomize's exec inherits them.
-//
-// KSYNC_HELM_UNAVAILABLE defers the "helm missing or cluster unreachable" error
-// to the moment kustomize actually inflates a chart: a pure-kustomize app never
-// execs this wrapper, so it renders with neither helm nor a reachable cluster.
-const helmLookupWrapper = helmWrapperStart + `	set -- "$@" --dry-run=server --take-ownership --kube-context "$KSYNC_KUBE_CONTEXT"
-` + helmWrapperEnd
-
-// helmNoLookupWrapper is the wrapper for an app rendered with `clientRender:
-// true`: the lookup wrapper minus `--dry-run=server --take-ownership
-// --kube-context`. Dropping the server dry-run is the whole point — it stops the
-// apiserver from validating every rendered resource, so an app whose chart ships
-// a CRD together with custom resources of that kind renders before the CRD
-// exists (the default wrapper fails it with "no matches for kind"). It keeps
-// --kube-version / --api-versions, so capabilities still match the live cluster
-// — the way ArgoCD renders. The cost is that `helm lookup` no longer resolves
-// (it needs the server dry-run), which is why this is opt-in per app.
-//
-// A separate file, not the lookup wrapper toggled by an env var: app renders run
-// concurrently and share this process's env, so a per-render env toggle would
-// race. The choice of wrapper is made by which path kustomize is handed.
-const helmNoLookupWrapper = helmWrapperStart + helmWrapperEnd
-
-// Defer missing Helm and discovery errors to the wrapper: pure kustomizations never run Helm.
-func setupHelm(kubeContext string) (lookupCommand, clientCommand string, cleanup func(), err error) {
-	dir, err := os.MkdirTemp("", "ksync-helm-")
+func renderOptions(kubeContext string) (render.Options, func(), error) {
+	var opts render.Options
+	var unavailable string
+	helm, err := exec.LookPath("helm")
 	if err != nil {
-		return "", "", nil, err
-	}
-	cleanup = func() { _ = os.RemoveAll(dir) }
-	for _, w := range []struct {
-		sub    string
-		script string
-		dst    *string
-	}{
-		{"lookup", helmLookupWrapper, &lookupCommand},
-		{"client", helmNoLookupWrapper, &clientCommand},
-	} {
-		subdir := filepath.Join(dir, w.sub)
-		if err := os.MkdirAll(subdir, 0o755); err != nil {
-			cleanup()
-			return "", "", nil, err
-		}
-		p := filepath.Join(subdir, "helm")
-		if err := os.WriteFile(p, []byte(w.script), 0o755); err != nil {
-			cleanup()
-			return "", "", nil, err
-		}
-		*w.dst = p
-	}
-
-	env := map[string]string{"KSYNC_KUBE_CONTEXT": kubeContext}
-	unavailable := ""
-	if helmPath, lookErr := exec.LookPath("helm"); lookErr != nil {
-		unavailable = "helm not found on PATH"
+		unavailable = "helm not found on PATH; install Helm"
 	} else {
-		env["KSYNC_HELM"] = helmPath
-		apiVersions, kubeVersion, capErr := engine.DiscoverCapabilities(kubeContext)
-		if capErr != nil {
-			unavailable = fmt.Sprintf("reading cluster capabilities: %v", capErr)
-		} else {
-			apiVersionsFile := filepath.Join(dir, "api-versions")
-			if err := os.WriteFile(apiVersionsFile, []byte(strings.Join(apiVersions, "\n")), 0o644); err != nil {
-				cleanup()
-				return "", "", nil, err
-			}
-			env["KSYNC_KUBE_VERSION"] = kubeVersion
-			env["KSYNC_API_VERSIONS"] = apiVersionsFile
+		opts.APIVersions, opts.KubeVersion, err = engine.DiscoverCapabilities(kubeContext)
+		if err != nil {
+			unavailable = fmt.Sprintf("reading cluster capabilities: %v; check that the cluster is reachable", err)
 		}
 	}
-	// Clear any inherited failure when Helm and discovery succeed.
-	env["KSYNC_HELM_UNAVAILABLE"] = unavailable
-	for k, v := range env {
-		if err := os.Setenv(k, v); err != nil {
-			cleanup()
-			return "", "", nil, err
-		}
-	}
-	return lookupCommand, clientCommand, cleanup, nil
+	return setupHelm(kubeContext, helm, opts, unavailable)
 }
 
-func renderOptions(kubeContext string, offline bool) (render.Options, func(), error) {
-	if offline {
-		return render.Options{}, func() {}, nil
+func setupHelm(kubeContext, helm string, opts render.Options, unavailable string) (render.Options, func(), error) {
+	for key, value := range map[string]string{
+		"KSYNC_HELM":             helm,
+		"KSYNC_KUBE_CONTEXT":     kubeContext,
+		"KSYNC_HELM_UNAVAILABLE": unavailable,
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			return render.Options{}, nil, err
+		}
 	}
-	lookupCmd, clientCmd, cleanup, err := setupHelm(kubeContext)
+	dir, err := os.MkdirTemp("", "ksync-helm-")
 	if err != nil {
-		return render.Options{}, func() {}, err
+		return render.Options{}, nil, err
 	}
-	return render.Options{HelmCommand: lookupCmd, ClientRenderCommand: clientCmd}, cleanup, nil
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	opts.HelmLookupCommand = filepath.Join(dir, "helm")
+	if err := os.WriteFile(opts.HelmLookupCommand, []byte(helmLookupWrapper), 0700); err != nil {
+		cleanup()
+		return render.Options{}, nil, err
+	}
+	// Defer errors until kustomize actually invokes Helm, including in a nested base.
+	opts.HelmCommand = helm
+	if unavailable != "" {
+		opts.HelmCommand = opts.HelmLookupCommand
+	}
+	return opts, cleanup, nil
 }

@@ -61,9 +61,8 @@ type App struct {
 	Build    []Build  `json:"build,omitempty"`
 	// Patches set environment-specific fields after render and before image injection.
 	Patches []Patch `json:"patches,omitempty"`
-	// ClientRender keeps cluster capabilities but skips server-side dry-run and Helm lookup.
-	// Use it when a chart ships both a CRD and resources that need that CRD to exist.
-	ClientRender bool `json:"clientRender,omitempty"`
+	// HelmLookup lets chart templates read live objects via a server dry run.
+	HelmLookup bool `json:"helmLookup,omitempty"`
 }
 
 // PatchTarget must match exactly one object by literal kind and name. Empty group, version

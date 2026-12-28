@@ -21,7 +21,7 @@ type appDiff struct {
 	atSrcRef []string
 }
 
-func runDiff(ctx context.Context, path, kctx *string, prune, offline, clientDiff *bool, maxParallel *int, images stringSlice, names, profiles []string) error {
+func runDiff(ctx context.Context, path, kctx *string, prune, clientDiff *bool, maxParallel *int, images stringSlice, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -52,7 +52,7 @@ func runDiff(ctx context.Context, path, kctx *string, prune, offline, clientDiff
 	}
 	onRender := neededImageNotes(cfg, apps, overrides, os.Stderr)
 
-	renderOpts, cleanup, err := renderOptions(kubeContext, *offline)
+	renderOpts, cleanup, err := renderOptions(kubeContext)
 	if err != nil {
 		return err
 	}

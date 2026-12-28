@@ -3,7 +3,7 @@ package render
 import "github.com/motoki317/ksync/internal/config"
 
 func (r *Renderer) RenderApp(app config.App, lookup func(string) (string, bool)) (*Result, error) {
-	res, err := r.Render(app.Path, app.ClientRender)
+	res, err := r.Render(app.Path, app.HelmLookup)
 	if err != nil {
 		return nil, err
 	}

@@ -45,12 +45,6 @@ func maxParallelFlag(f *pflag.FlagSet) *int {
 	return p
 }
 
-func offlineRenderFlag(f *pflag.FlagSet) *bool {
-	p := new(bool)
-	f.BoolVar(p, "offline-render", false, "render helm charts without the cluster (no lookup)")
-	return p
-}
-
 func clientDiffFlag(f *pflag.FlagSet) *bool {
 	p := new(bool)
 	f.BoolVar(p, "client-diff", false, "diff in-process, not by a dry-run apply on the server\n(faster, but re-applies fields the apiserver changes)")
@@ -72,10 +66,10 @@ func pruneFlag(f *pflag.FlagSet) *bool {
 func newWatchCmd() *cobra.Command {
 	var profiles func() []string
 	var (
-		path, kctx                             *string
-		prune, auto, verbose, offline, clientD *bool
-		debounce, timeout                      *time.Duration
-		maxParallel                            *int
+		path, kctx                    *string
+		prune, auto, verbose, clientD *bool
+		debounce, timeout             *time.Duration
+		maxParallel                   *int
 	)
 	images := new(stringSlice)
 	cmd := &cobra.Command{
@@ -85,7 +79,7 @@ func newWatchCmd() *cobra.Command {
 		Example: watchExample,
 		GroupID: groupCommands,
 		RunE: func(_ *cobra.Command, names []string) error {
-			return runWatch(path, kctx, prune, auto, verbose, offline, clientD, debounce, timeout, maxParallel, *images, names, profiles())
+			return runWatch(path, kctx, prune, auto, verbose, clientD, debounce, timeout, maxParallel, *images, names, profiles())
 		},
 	}
 	f := cmd.Flags()
@@ -99,7 +93,6 @@ func newWatchCmd() *cobra.Command {
 	maxParallel = maxParallelFlag(f)
 	f.Var(images, "image", "deploy REF instead of building IMAGE until its source\nchanges (repeatable, or set "+overrideEnv+")")
 	auto = f.Bool("auto", false, "act on every change without asking")
-	offline = offlineRenderFlag(f)
 	clientD = clientDiffFlag(f)
 	verbose = verboseFlag(f)
 	return cmd
@@ -108,10 +101,10 @@ func newWatchCmd() *cobra.Command {
 func newSyncCmd() *cobra.Command {
 	var profiles func() []string
 	var (
-		path, kctx                              *string
-		prune, force, verbose, offline, clientD *bool
-		timeout                                 *time.Duration
-		maxParallel                             *int
+		path, kctx                     *string
+		prune, force, verbose, clientD *bool
+		timeout                        *time.Duration
+		maxParallel                    *int
 	)
 	images := new(stringSlice)
 	cmd := &cobra.Command{
@@ -121,7 +114,7 @@ func newSyncCmd() *cobra.Command {
 		Example: syncExample,
 		GroupID: groupCommands,
 		RunE: func(_ *cobra.Command, names []string) error {
-			return runSync(path, kctx, prune, force, verbose, offline, clientD, timeout, maxParallel, *images, names, profiles())
+			return runSync(path, kctx, prune, force, verbose, clientD, timeout, maxParallel, *images, names, profiles())
 		},
 	}
 	f := cmd.Flags()
@@ -134,7 +127,6 @@ func newSyncCmd() *cobra.Command {
 	timeout = f.Duration("timeout", defaultSyncTimeout, "time limit for each app's sync (0 = no limit)")
 	maxParallel = maxParallelFlag(f)
 	f.Var(images, "image", "deploy REF instead of building IMAGE\n(repeatable, or set "+overrideEnv+")")
-	offline = offlineRenderFlag(f)
 	clientD = clientDiffFlag(f)
 	verbose = verboseFlag(f)
 	return cmd
@@ -143,9 +135,9 @@ func newSyncCmd() *cobra.Command {
 func newDiffCmd() *cobra.Command {
 	var profiles func() []string
 	var (
-		path, kctx           *string
-		prune, offline, cliD *bool
-		maxParallel          *int
+		path, kctx  *string
+		prune, cliD *bool
+		maxParallel *int
 	)
 	images := new(stringSlice)
 	cmd := &cobra.Command{
@@ -155,7 +147,7 @@ func newDiffCmd() *cobra.Command {
 		Example: diffExample,
 		GroupID: groupCommands,
 		RunE: func(cmd *cobra.Command, names []string) error {
-			return runDiff(cmd.Context(), path, kctx, prune, offline, cliD, maxParallel, *images, names, profiles())
+			return runDiff(cmd.Context(), path, kctx, prune, cliD, maxParallel, *images, names, profiles())
 		},
 	}
 	f := cmd.Flags()
@@ -166,7 +158,6 @@ func newDiffCmd() *cobra.Command {
 	prune = f.Bool("prune", true, "show the tracked resources that a sync deletes")
 	maxParallel = maxParallelFlag(f)
 	f.Var(images, "image", "use REF instead of a build of IMAGE\n(repeatable, or set "+overrideEnv+")")
-	offline = offlineRenderFlag(f)
 	cliD = f.Bool("client-diff", false, "diff in-process, not by a dry-run apply on the server\n(faster, but fields the apiserver changes show as drift)")
 	return cmd
 }
@@ -175,7 +166,6 @@ func newRenderCmd() *cobra.Command {
 	var profiles func() []string
 	var (
 		path, kctx  *string
-		offline     *bool
 		maxParallel *int
 	)
 	cmd := &cobra.Command{
@@ -185,7 +175,7 @@ func newRenderCmd() *cobra.Command {
 		Example: renderExample,
 		GroupID: groupCommands,
 		RunE: func(_ *cobra.Command, names []string) error {
-			return runRender(path, kctx, offline, maxParallel, names, profiles())
+			return runRender(path, kctx, maxParallel, names, profiles())
 		},
 	}
 	f := cmd.Flags()
@@ -194,16 +184,15 @@ func newRenderCmd() *cobra.Command {
 	kctx = contextFlag(f)
 	profiles = profileFlag(f)
 	maxParallel = maxParallelFlag(f)
-	offline = offlineRenderFlag(f)
 	return cmd
 }
 
 func newImagesCmd() *cobra.Command {
 	var profiles func() []string
 	var (
-		path, kctx    *string
-		live, offline *bool
-		maxParallel   *int
+		path, kctx  *string
+		live        *bool
+		maxParallel *int
 	)
 	cmd := &cobra.Command{
 		Use:     "images [app...]",
@@ -212,7 +201,7 @@ func newImagesCmd() *cobra.Command {
 		Example: imagesExample,
 		GroupID: groupCommands,
 		RunE: func(_ *cobra.Command, names []string) error {
-			return runImages(path, kctx, live, offline, maxParallel, names, profiles())
+			return runImages(path, kctx, live, maxParallel, names, profiles())
 		},
 	}
 	f := cmd.Flags()
@@ -222,7 +211,6 @@ func newImagesCmd() *cobra.Command {
 	profiles = profileFlag(f)
 	live = f.Bool("live", false, "also list the images of pods in the app namespaces")
 	maxParallel = maxParallelFlag(f)
-	offline = offlineRenderFlag(f)
 	return cmd
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/motoki317/ksync/internal/render"
 )
 
-func runImages(path, kctx *string, live, offline *bool, maxParallel *int, names, profiles []string) error {
+func runImages(path, kctx *string, live *bool, maxParallel *int, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -27,14 +27,14 @@ func runImages(path, kctx *string, live, offline *bool, maxParallel *int, names,
 	if err != nil {
 		return err
 	}
-	kubeContext, err := renderContext(cfg, *kctx, *offline && !*live)
+	kubeContext, err := resolveContext(cfg, *kctx)
 	if err != nil {
 		return err
 	}
 
 	images := newImageSet(nil)
 
-	renderOpts, cleanup, err := renderOptions(kubeContext, *offline)
+	renderOpts, cleanup, err := renderOptions(kubeContext)
 	if err != nil {
 		return err
 	}
