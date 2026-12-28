@@ -361,7 +361,7 @@ func unhealthyStatus(key kube.ResourceKey, live *unstructured.Unstructured) (Res
 			Status: string(health.HealthStatusUnknown), Message: strings.TrimSpace(err.Error()),
 		}, true
 	}
-	if h == nil || h.Status == health.HealthStatusHealthy || h.Status == health.HealthStatusSuspended {
+	if h == nil || h.Status == "" || h.Status == health.HealthStatusHealthy || h.Status == health.HealthStatusSuspended {
 		return ResourceStatus{}, false
 	}
 	return ResourceStatus{

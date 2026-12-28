@@ -1,107 +1,116 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
+	"path"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	customizations "github.com/argoproj/argo-cd/v3/resource_customizations"
+	lua "github.com/yuin/gopher-lua"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	luajson "layeh.com/gopher-json"
 )
 
-type healthOverrides map[schema.GroupKind]func(*unstructured.Unstructured) *health.HealthStatus
+type argoHealth struct{}
 
-// Sync waves and the final gate must agree on readiness.
-var resourceHealth = healthOverrides{
-	{Group: "autoscaling", Kind: "HorizontalPodAutoscaler"}:        hpaHealth,
-	{Group: "elasticsearch.k8s.elastic.co", Kind: "Elasticsearch"}: eckElasticsearchHealth,
-}
+var resourceHealth argoHealth
 
-func (checks healthOverrides) GetResourceHealth(obj *unstructured.Unstructured) (*health.HealthStatus, error) {
-	if fn := checks[obj.GroupVersionKind().GroupKind()]; fn != nil {
-		return fn(obj), nil
+var wildcardHealthDirs = sync.OnceValues(func() ([]string, error) {
+	files, err := fs.Glob(customizations.Embedded, "*/*/health.lua")
+	var dirs []string
+	for _, file := range files {
+		if dir := path.Dir(file); strings.Contains(dir, "_") {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs, err
+})
+
+func healthScript(key string) ([]byte, error) {
+	script, err := customizations.Embedded.ReadFile(key + "/health.lua")
+	if !errors.Is(err, fs.ErrNotExist) {
+		return script, err
+	}
+	dirs, err := wildcardHealthDirs()
+	if err != nil {
+		return nil, err
+	}
+	for _, dir := range dirs {
+		match, err := path.Match(strings.ReplaceAll(dir, "_", "*"), key)
+		if err != nil {
+			return nil, err
+		}
+		if match {
+			return customizations.Embedded.ReadFile(dir + "/health.lua")
+		}
 	}
 	return nil, nil
 }
 
-// ArgoCD's elasticsearch.k8s.elastic.co/Elasticsearch/health.lua gates on node count and color.
-// Progressing and Unknown hold the wave, while Degraded fails it.
-func eckElasticsearchHealth(obj *unstructured.Unstructured) *health.HealthStatus {
-	unknown := &health.HealthStatus{
-		Status:  health.HealthStatusUnknown,
-		Message: "Elasticsearch cluster status is unknown",
+func (argoHealth) GetResourceHealth(obj *unstructured.Unstructured) (*health.HealthStatus, error) {
+	gk := obj.GroupVersionKind().GroupKind()
+	script, err := healthScript(path.Join(gk.Group, gk.Kind))
+	if err != nil || len(script) == 0 {
+		return nil, err
 	}
-
-	availableNodes, found, err := unstructured.NestedInt64(obj.Object, "status", "availableNodes")
-	if err != nil || !found {
-		return unknown
+	l := lua.NewState()
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	l.SetContext(ctx)
+	fields := obj.Object
+	if kube.IsCRD(obj) {
+		// The CRD script reads only metadata and status. Converting the schema dominates health polls.
+		fields = maps.Clone(fields)
+		delete(fields, "spec")
 	}
-
-	var desired int64
-	nodeSets, _, _ := unstructured.NestedSlice(obj.Object, "spec", "nodeSets")
-	for _, ns := range nodeSets {
-		m, ok := ns.(map[string]interface{})
-		if !ok {
-			continue
+	// Live objects contain int64 fields that DecodeValue would turn into nil.
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	value, err := luajson.Decode(l, data)
+	if err != nil {
+		return nil, err
+	}
+	l.SetGlobal("obj", value)
+	if err := l.DoString(string(script)); err != nil {
+		if apiErr, ok := errors.AsType[*lua.ApiError](err); ok && apiErr.Type == lua.ApiErrorRun {
+			apiErr.StackTrace = ""
 		}
-		if count, ok, _ := unstructured.NestedInt64(m, "count"); ok {
-			desired += count
-		}
+		return nil, err
 	}
-
-	if availableNodes < desired {
-		return &health.HealthStatus{
-			Status:  health.HealthStatusProgressing,
-			Message: fmt.Sprintf("The desired amount of availableNodes is %d but the current amount is %d", desired, availableNodes),
-		}
+	result := l.Get(-1)
+	if result == lua.LNil {
+		return nil, nil
 	}
-	if availableNodes != desired {
-		return unknown
+	if result.Type() != lua.LTTable {
+		return nil, fmt.Errorf("expected Lua health table, got %s", result.Type())
 	}
-
-	// The upstream check needs both phase and color before it trusts the phase.
-	phase, phaseOK, _ := unstructured.NestedString(obj.Object, "status", "phase")
-	colour, colourOK, _ := unstructured.NestedString(obj.Object, "status", "health")
-	if !phaseOK || !colourOK {
-		return unknown
+	data, err = luajson.Encode(result)
+	if err != nil {
+		return nil, err
 	}
-	switch phase {
-	case "Ready":
-		switch colour {
-		case "green":
-			return &health.HealthStatus{Status: health.HealthStatusHealthy, Message: "Elasticsearch Cluster status is Green"}
-		case "yellow":
-			return &health.HealthStatus{Status: health.HealthStatusProgressing, Message: "Elasticsearch Cluster status is Yellow. Check the status of indices, replicas and shards"}
-		case "red":
-			return &health.HealthStatus{Status: health.HealthStatusDegraded, Message: "Elasticsearch Cluster status is Red. Check the status of indices, replicas and shards"}
-		}
-	case "ApplyingChanges":
-		return &health.HealthStatus{Status: health.HealthStatusProgressing, Message: "Elasticsearch phase is ApplyingChanges"}
-	case "MigratingData":
-		return &health.HealthStatus{Status: health.HealthStatusProgressing, Message: "Elasticsearch phase is MigratingData"}
-	case "Invalid":
-		return &health.HealthStatus{Status: health.HealthStatusDegraded, Message: "Elasticsearch phase is Invalid"}
+	var h health.HealthStatus
+	if string(data) == "[]" {
+		return &h, nil
 	}
-	return unknown
-}
-
-// Local clusters often lack metrics. The engine then reports a working HPA as Degraded.
-func hpaHealth(obj *unstructured.Unstructured) *health.HealthStatus {
-	var conditions []any
-	switch obj.GetAPIVersion() {
-	case "autoscaling/v1":
-		raw := obj.GetAnnotations()["autoscaling.alpha.kubernetes.io/conditions"]
-		if json.Unmarshal([]byte(raw), &conditions) != nil {
-			return nil
-		}
-	case "autoscaling/v2":
-		conditions, _, _ = unstructured.NestedSlice(obj.Object, "status", "conditions")
+	if err := json.Unmarshal(data, &h); err != nil {
+		return nil, err
 	}
-	for _, condition := range conditions {
-		c, _ := condition.(map[string]any)
-		if c["type"] == "AbleToScale" && c["status"] == "True" {
-			return &health.HealthStatus{Status: health.HealthStatusHealthy}
-		}
+	switch h.Status {
+	case health.HealthStatusUnknown, health.HealthStatusProgressing, health.HealthStatusSuspended, health.HealthStatusHealthy, health.HealthStatusDegraded, health.HealthStatusMissing:
+		return &h, nil
+	default:
+		return &health.HealthStatus{Status: health.HealthStatusUnknown, Message: "Lua returned an invalid health status"}, nil
 	}
-	return nil
 }
