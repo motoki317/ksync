@@ -38,8 +38,12 @@ func appManaged(app string) func(*cache.Resource) bool {
 	}
 }
 
+func isNamespace(k schema.GroupVersionKind) bool {
+	return k.Group == "" && k.Kind == "Namespace"
+}
+
 func trackable(k schema.GroupVersionKind) bool {
-	return !(k.Group == "" && k.Kind == "Namespace") && !kube.IsCRDGroupVersionKind(k)
+	return !isNamespace(k) && !kube.IsCRDGroupVersionKind(k)
 }
 
 type Engine struct {

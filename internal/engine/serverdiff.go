@@ -3,9 +3,13 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,48 +31,65 @@ func (d *differ) classify(ctx context.Context, config, live *unstructured.Unstru
 			n.JSONPointers = nil
 		}
 	}
-	opts := []diff.Option{diff.WithLogr(d.log), diff.WithNormalizer(n)}
-	if len(d.serverOpts) > 0 {
-		r, e := diff.Diff(ctx, config, live, append(opts, d.serverOpts...)...)
-		if e == nil {
-			return r, nil
-		}
-		d.log.V(1).Info("server-side diff failed; using client-side for this resource", "error", e.Error())
+	opts := append([]diff.Option{diff.WithLogr(d.log), diff.WithNormalizer(n)}, d.serverOpts...)
+	if isBareNamespace(config) {
+		opts = append(opts, diff.WithIgnoreMutationWebhook(false))
 	}
 	return diff.Diff(ctx, config, live, opts...)
 }
 
+// Without a tracking label, a name-only Namespace has no managed fields for the webhook filter.
+func isBareNamespace(obj *unstructured.Unstructured) bool {
+	if obj == nil || !isNamespace(obj.GroupVersionKind()) {
+		return false
+	}
+	return len(obj.GetLabels()) == 0 && len(obj.GetAnnotations()) == 0 &&
+		len(obj.GetOwnerReferences()) == 0 && len(obj.GetFinalizers()) == 0 && obj.Object["spec"] == nil
+}
+
 // The engine's modification checker expects one diff per target/live pair in input order.
-func (d *differ) diffArray(ctx context.Context, configs, lives []*unstructured.Unstructured) (*diff.DiffResultList, error) {
+func (d *differ) diffArray(ctx context.Context, configs, lives []*unstructured.Unstructured) (*diff.DiffResultList, []string, error) {
 	out := &diff.DiffResultList{Diffs: make([]diff.DiffResult, len(configs))}
-	for i := range configs {
-		dr, err := d.classify(ctx, configs[i], lives[i])
+	var keys, failures []string
+	for i, target := range configs {
+		if ctx.Err() != nil {
+			break
+		}
+		dr, err := d.classify(ctx, target, lives[i])
 		if err != nil {
-			return nil, err
+			if target == nil {
+				target = lives[i]
+			}
+			key := kube.GetResourceKey(target)
+			keys = append(keys, key.String())
+			failures = append(failures, key.String()+": "+failureMessage(err.Error()))
+			continue
 		}
 		out.Diffs[i] = *dr
-		if dr.Modified {
-			out.Modified = true
-		}
+		out.Modified = out.Modified || dr.Modified
 	}
-	return out, nil
+	if len(failures) > 0 {
+		return nil, keys, errors.New(strings.Join(failures, "; "))
+	}
+	return out, nil, ctx.Err()
+}
+
+// A fresh REST mapper can resolve a kind registered since the last attempt.
+func (e *Engine) compareForSync(ctx context.Context, rec sync.ReconciliationResult, serverSide bool) (*diff.DiffResultList, []string, error) {
+	d, cleanup, err := e.newDiffer(serverSide, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer cleanup()
+	return d.diffArray(ctx, rec.Target, rec.Live)
 }
 
 // Display ignores the tracking label; apply compares it to adopt an otherwise identical resource.
-func (e *Engine) displayDiffer(serverSide bool) (*differ, func(), error) {
-	return e.newDiffer(serverSide, true)
-}
-
-func (e *Engine) applyDiffer(serverSide bool) (*differ, func(), error) {
-	return e.newDiffer(serverSide, false)
-}
-
 func (e *Engine) newDiffer(serverSide, stripLabel bool) (*differ, func(), error) {
 	if !serverSide {
 		return &differ{stripLabel: stripLabel, log: e.log}, func() {}, nil
 	}
-	// Server-side diff needs predicted-object JSON. ManageResources emits kubectl status
-	// text instead, which forces a client-side fallback.
+	// ManageResources emits kubectl status text, not the predicted object JSON.
 	applier, cleanup, err := e.kubectl.ManageServerSideDiffDryRuns(e.cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("preparing server-side diff: %w", err)

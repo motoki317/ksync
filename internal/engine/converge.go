@@ -141,8 +141,14 @@ func operationFailed(phase common.OperationPhase, results []common.ResourceSyncR
 	return false
 }
 
-// Kubectl can include entire Secrets between the patch summary and its cause.
 func failureMessage(message string) string {
+	const dryRun = "error calculating server side diff: serverSideDiff error: error running server side apply in dryrun mode for resource "
+	if rest, ok := strings.CutPrefix(message, dryRun); ok {
+		if _, cause, ok := strings.Cut(rest, ": "); ok {
+			message = cause
+		}
+	}
+	// Kubectl can include entire Secrets between the patch summary and its cause.
 	if !strings.Contains(message, "creating patch with:") && !strings.Contains(message, "error when applying patch:") {
 		return message
 	}

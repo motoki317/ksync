@@ -23,10 +23,10 @@ func TestStage_OffTerminalEventStreamsWithPrefix(t *testing.T) {
 	d := p.Deploy()
 	d.Start()
 	clk.add(2 * time.Second)
-	d.Event("⚠", "apply failed (attempt 1, retrying in 1s): Route/team-a/main: no matches for kind")
+	d.Event("⚠", "sync failed (attempt 1, retrying in 1s): Route/team-a/main: no matches for kind")
 
 	out := buf.String()
-	if !strings.Contains(out, "shop deploy [2.0s] "+p.c.Dim("│")+" apply failed (attempt 1, retrying in 1s): Route/team-a/main: no matches for kind") {
+	if !strings.Contains(out, "shop deploy [2.0s] "+p.c.Dim("│")+" sync failed (attempt 1, retrying in 1s): Route/team-a/main: no matches for kind") {
 		t.Errorf("off-terminal Event should stream with the deploy prefix, got:\n%s", out)
 	}
 }
@@ -40,9 +40,9 @@ func TestStage_TerminalEventCommitsSymbolAppText(t *testing.T) {
 	p.tty = true
 	d := p.Deploy()
 	d.Start()
-	d.Event("⚠", "apply failed (attempt 1, retrying in 1s): reason")
+	d.Event("⚠", "sync failed (attempt 1, retrying in 1s): reason")
 
-	if out := buf.String(); !strings.Contains(out, "⚠ shop  apply failed (attempt 1, retrying in 1s): reason") {
+	if out := buf.String(); !strings.Contains(out, "⚠ shop  sync failed (attempt 1, retrying in 1s): reason") {
 		t.Errorf("terminal Event should commit '<symbol> <app>  <text>', got:\n%s", out)
 	}
 }
@@ -56,8 +56,8 @@ func TestStage_SetTailQuietDoesNotStreamOffTerminal(t *testing.T) {
 	d := p.Deploy()
 	d.Start()
 
-	d.SetTailQuiet("retrying after apply failure (attempt 2, next in 2s)")
-	if strings.Contains(buf.String(), "retrying after apply failure") {
+	d.SetTailQuiet("retrying after sync failure (attempt 2, next in 2s)")
+	if strings.Contains(buf.String(), "retrying after sync failure") {
 		t.Errorf("SetTailQuiet must not stream off a terminal, got:\n%s", buf.String())
 	}
 	d.SetTail("waiting for health  1 not ready")

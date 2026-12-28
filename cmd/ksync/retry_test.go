@@ -22,10 +22,10 @@ func TestRetryLine(t *testing.T) {
 			t.Errorf("failure line must avoid internal jargon %q: %q", jargon, fail)
 		}
 	}
-	if one := retryLine(engine.RetryEvent{Recovered: true, Retries: 1}); one != "apply recovered after 1 retry" {
+	if one := retryLine(engine.RetryEvent{Recovered: true, Retries: 1}); one != "sync recovered after 1 retry" {
 		t.Errorf("single-retry recovery = %q", one)
 	}
-	if many := retryLine(engine.RetryEvent{Recovered: true, Retries: 3}); many != "apply recovered after 3 retries" {
+	if many := retryLine(engine.RetryEvent{Recovered: true, Retries: 3}); many != "sync recovered after 3 retries" {
 		t.Errorf("multi-retry recovery = %q", many)
 	}
 }
@@ -74,13 +74,13 @@ func TestDeployRetry_DedupesDistinctFailuresAndRecovers(t *testing.T) {
 	onRetry(engine.RetryEvent{Recovered: true, Retries: 3})
 
 	out := buf.String()
-	if n := strings.Count(out, "apply failed"); n != 2 {
+	if n := strings.Count(out, "sync failed"); n != 2 {
 		t.Errorf("distinct failures should commit one line each (deduped by reason), got %d:\n%s", n, out)
 	}
 	if !strings.Contains(out, reasonA) || !strings.Contains(out, reasonB) {
 		t.Errorf("each committed failure should carry its reason verbatim, got:\n%s", out)
 	}
-	if !strings.Contains(out, "apply recovered after 3 retries") {
+	if !strings.Contains(out, "sync recovered after 3 retries") {
 		t.Errorf("recovery should commit a line naming the retry count, got:\n%s", out)
 	}
 	if got := prog.retriesFor("shop"); got != 3 {

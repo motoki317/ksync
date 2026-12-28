@@ -111,15 +111,13 @@ func TestDiffResources_RespectsPruneFalseOption(t *testing.T) {
 	}
 }
 
-func TestDiffResources_ExcludesHooks(t *testing.T) {
-	liveHook := hookPod("team-a", "postsync-job", "Succeeded")
-	targetHook := pair(hookPod("team-a", "presync-job", "Succeeded"), nil)
-	got, err := diffResources(t.Context(), reconciled(targetHook, pair(nil, liveHook)), true, clientDiffer())
-	if err != nil {
-		t.Fatalf("diffResources: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("got %+v, want none (hooks excluded from the diff)", got)
+func TestDiffResources_LiveHook(t *testing.T) {
+	live := hookPod(contractNamespace, contractName, "Succeeded")
+	extra := hookPod(contractNamespace, "extra", "Succeeded")
+	rec := reconciled(pair(contractPod(), live), pair(nil, extra))
+	got, err := diffResources(t.Context(), rec, true, clientDiffer())
+	if err != nil || len(got) != 1 || got[0].Type != DiffUpdate || got[0].Name != contractName {
+		t.Errorf("want an update for the ordinary target and no hook prune, got %+v, %v", got, err)
 	}
 }
 
