@@ -156,17 +156,28 @@ func (e *Engine) sync(ctx context.Context, app string, resources []*unstructured
 	// Force and degraded hooks override an initially quiet diff.
 	skipHooks := false
 	firstReconcile := true
-	// Later polls realign the diff as live objects change. A client diff avoids repeated dry-runs,
-	// though a later wave can harmlessly reapply a server-pruned field.
-	d, cleanup, err := e.applyDiffer(opts.ServerSide)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
 	// Cancel between cycles so interrupted applies do not skip hook cleanup or lose timeout diagnostics.
 	engineCtx := context.WithoutCancel(ctx)
 	conv := newConvergence(retryBase, retryCap)
+	comparisonFailed := false
 	recovered := false
+	interrupted := func() error {
+		return notConverged(ctx, e.timeoutError(app, target, isManaged, conv.retries, conv.lastReason))
+	}
+	retry := func(keys []string, reason string) error {
+		if !opts.CreateNamespace && opts.Namespace != "" && strings.Contains(reason, fmt.Sprintf(`namespaces %q not found`, opts.Namespace)) {
+			reason += ". Set createNamespace: true on the app in ksync.yaml or add a kind: Namespace manifest."
+		}
+		if opts.FailFast {
+			return failFastError(reason)
+		}
+		recovered = false
+		delay := conv.fail(keys, reason)
+		if opts.OnRetry != nil {
+			opts.OnRetry(RetryEvent{NextDelay: delay, Reason: reason, Retries: conv.retries})
+		}
+		return interruptibleWait(ctx, delay, interrupted)
+	}
 	miss := newMissingReapply()
 	existing := make(map[kube.ResourceKey]schema.GroupVersionKind)
 converge:
@@ -197,9 +208,24 @@ converge:
 			}
 		}
 		recRes := sync.Reconcile(target, live, opts.Namespace, e.clusterCache)
-		diffRes, err := d.diffArray(engineCtx, recRes.Target, recRes.Live)
+		diffRes, keys, err := e.compareForSync(ctx, recRes, firstReconcile && opts.ServerSide)
 		if err != nil {
-			return results, fmt.Errorf("diffing %q: %w", app, err)
+			reason := "comparison failed; nothing applied this attempt: " + err.Error()
+			if ctx.Err() != nil {
+				if !errors.Is(err, ctx.Err()) {
+					conv.lastReason = reason
+				}
+				return results, interrupted()
+			}
+			comparisonFailed = true
+			if err := retry(keys, reason); err != nil {
+				return results, err
+			}
+			continue converge
+		}
+		if comparisonFailed {
+			conv.lastReason = ""
+			comparisonFailed = false
 		}
 		if firstReconcile {
 			for i, obj := range recRes.Live {
@@ -208,7 +234,6 @@ converge:
 				}
 			}
 			skipHooks = !opts.Force && !diffRes.Modified && !hasDegradedHook(target, live)
-			d.serverOpts = nil
 			firstReconcile = false
 		}
 
@@ -240,6 +265,10 @@ converge:
 		if err != nil {
 			return results, fmt.Errorf("preparing sync of %q: %w", app, err)
 		}
+		if ctx.Err() != nil {
+			cleanup()
+			return results, interrupted()
+		}
 		syncCtx.Sync(engineCtx)
 		phase, message, results = syncCtx.GetState()
 		cleanup()
@@ -250,9 +279,7 @@ converge:
 					opts.OnWait(p)
 				}
 			}
-			if err := interruptibleWait(ctx, refresh, func() error {
-				return notConverged(ctx, e.timeoutError(app, target, isManaged, conv.retries, conv.lastReason))
-			}); err != nil {
+			if err := interruptibleWait(ctx, refresh, interrupted); err != nil {
 				return results, err
 			}
 			continue converge
@@ -260,23 +287,12 @@ converge:
 
 		if operationFailed(phase, results) {
 			reason := failureReason(message, results)
-			if !opts.CreateNamespace && opts.Namespace != "" && strings.Contains(reason, fmt.Sprintf(`namespaces %q not found`, opts.Namespace)) {
-				reason += ". Set createNamespace: true on the app in ksync.yaml or add a kind: Namespace manifest."
+			keys := failedResultKeys(results)
+			if !opts.FailFast {
+				results = stripFailedResults(results)
+				phase, message = common.OperationRunning, ""
 			}
-			if opts.FailFast {
-				return results, failFastError(reason)
-			}
-			// A fresh REST mapper on retry can resolve a kind registered since the last attempt.
-			recovered = false
-			delay := conv.fail(failedResultKeys(results), reason)
-			if opts.OnRetry != nil {
-				opts.OnRetry(RetryEvent{NextDelay: delay, Reason: reason, Retries: conv.retries})
-			}
-			results = stripFailedResults(results)
-			phase, message = common.OperationRunning, ""
-			if err := interruptibleWait(ctx, delay, func() error {
-				return notConverged(ctx, e.timeoutError(app, target, isManaged, conv.retries, conv.lastReason))
-			}); err != nil {
+			if err := retry(keys, reason); err != nil {
 				return results, err
 			}
 			continue converge
@@ -297,7 +313,7 @@ converge:
 		if len(applied) > 0 {
 			e.waitForAppliedVersions(ctx, existing, applied)
 			if ctx.Err() != nil {
-				return results, notConverged(ctx, e.timeoutError(app, target, isManaged, conv.retries, conv.lastReason))
+				return results, interrupted()
 			}
 		}
 

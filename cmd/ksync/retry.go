@@ -55,13 +55,13 @@ func deployRetry(deploy *ui.Stage, c ui.Colors, app string, prog *progress) func
 
 func retryLine(ev engine.RetryEvent) string {
 	if ev.Recovered {
-		return fmt.Sprintf("apply recovered after %d %s", ev.Retries, retryNoun(ev.Retries))
+		return fmt.Sprintf("sync recovered after %d %s", ev.Retries, retryNoun(ev.Retries))
 	}
-	return fmt.Sprintf("apply failed (attempt %d, retrying in %s): %s", ev.Retries, ev.NextDelay, ev.Reason)
+	return fmt.Sprintf("sync failed (attempt %d, retrying in %s): %s", ev.Retries, ev.NextDelay, ev.Reason)
 }
 
 func retryTail(ev engine.RetryEvent) string {
-	return fmt.Sprintf("retrying after apply failure (attempt %d, next in %s)", ev.Retries, ev.NextDelay)
+	return fmt.Sprintf("retrying after sync failure (attempt %d, next in %s)", ev.Retries, ev.NextDelay)
 }
 
 func withRetryCount(summary string, retries int) string {

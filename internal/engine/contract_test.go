@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	sync "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/hook"
@@ -21,7 +22,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/managedfields"
 	"k8s.io/client-go/rest"
+	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 )
 
 // Retry depends on gitops-engine behavior that can change without breaking its Go API.
@@ -210,13 +213,18 @@ func TestContract_EmptyHookPhaseResultReRuns(t *testing.T) {
 
 type podCache struct {
 	cache.ClusterCache
-	live func() *unstructured.Unstructured
+	live  func() *unstructured.Unstructured
+	extra *unstructured.Unstructured
 }
 
 func (podCache) IsNamespaced(schema.GroupKind) (bool, error) { return true, nil }
 
 func (c podCache) GetManagedLiveObjs([]*unstructured.Unstructured, func(*cache.Resource) bool) (map[kube.ResourceKey]*unstructured.Unstructured, error) {
-	return map[kube.ResourceKey]*unstructured.Unstructured{contractKey(): c.live()}, nil
+	live := map[kube.ResourceKey]*unstructured.Unstructured{contractKey(): c.live()}
+	if c.extra != nil {
+		live[kube.GetResourceKey(c.extra)] = c.extra
+	}
+	return live, nil
 }
 
 func podEngine(t *testing.T, live func() *unstructured.Unstructured) *Engine {
@@ -287,25 +295,29 @@ func TestDestroyRetention(t *testing.T) {
 
 func TestSyncWaitsBetweenWaves(t *testing.T) {
 	first := contractPod()
-	first.SetName("first")
 	first.SetAnnotations(map[string]string{"argocd.argoproj.io/sync-wave": "-1"})
+	second := contractPod()
+	second.SetName("second")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	var start time.Time
-	e := podEngine(t, func() *unstructured.Unstructured {
-		if start.IsZero() {
-			start = time.Now()
-		} else {
-			if elapsed := time.Since(start); elapsed < 2*time.Second {
-				t.Errorf("read next wave after %v", elapsed)
-			}
-			cancel()
-		}
-		return contractPod()
+	live := podAtVersion("Succeeded", "9")
+	e := podEngineWithApply(t, live.DeepCopy, live)
+	dryRuns := 0
+	k := e.kubectl.(*kubetest.MockKubectlCmd)
+	k.WithManageServerSideDiffDryRunFunc(func(*rest.Config) (diff.KubeApplier, func(), error) {
+		return &kubetest.MockKubeApplier{ApplyResourceFunc: func(_ context.Context, obj *unstructured.Unstructured, _ cmdutil.DryRunStrategy, _, _, _ bool, _ string) (string, error) {
+			dryRuns++
+			b, err := obj.MarshalJSON()
+			return string(b), err
+		}}, func() {}, nil
 	})
-	results, err := e.sync(ctx, "shop", []*unstructured.Unstructured{first, contractPod()}, SyncOptions{Namespace: contractNamespace, FailFast: true})
-	if err != context.Canceled {
-		t.Fatalf("expected cancellation after first wave, got %v: %v", err, results)
+	start := time.Now()
+	out, err := e.Sync(ctx, "shop", []*unstructured.Unstructured{first, second}, SyncOptions{
+		Namespace: contractNamespace, ServerSide: true, FailFast: true,
+		OnWait: func([]ResourceStatus) { cancel() },
+	})
+	if err != context.Canceled || out.Applied != 2 || time.Since(start) < 2*time.Second || dryRuns != 1 {
+		t.Errorf("second wave after %v, server comparisons=%d, applied=%d, err=%v", time.Since(start), dryRuns, out.Applied, err)
 	}
 }
 
@@ -418,6 +430,101 @@ func TestSyncFailedVersionRead(t *testing.T) {
 			default:
 				if err != nil || out.Applied != 1 || reads < 2 {
 					t.Errorf("after %d reads: %+v, %v", reads, out, err)
+				}
+			}
+		})
+	}
+}
+
+func (podCache) GetGVKParser() *managedfields.GvkParser { return nil }
+
+func TestSyncComparisonGate(t *testing.T) {
+	for _, scenario := range []string{"fail fast", "deadline", "rejection before deadline", "cancel", "cancel during cleanup", "health timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			pod := podAtVersion("Pending", "9")
+			e := podEngineWithApply(t, pod.DeepCopy, pod)
+			ops := &kubetest.MockResourceOps{}
+			k := &recordingKubectl{MockKubectlCmd: e.kubectl.(*kubetest.MockKubectlCmd), ops: ops}
+			e.kubectl = k
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			attempts, cleanups := 0, 0
+			k.WithManageServerSideDiffDryRunFunc(func(*rest.Config) (diff.KubeApplier, func(), error) {
+				attempts++
+				if cleanups != attempts-1 {
+					t.Error("previous dry runner still open")
+				}
+				run := func(_ context.Context, obj *unstructured.Unstructured, _ cmdutil.DryRunStrategy, _, _, _ bool, _ string) (string, error) {
+					switch {
+					case scenario == "cancel":
+						cancel()
+					case obj.GetName() == "slow":
+						<-ctx.Done()
+					case attempts == 1 && scenario != "cancel during cleanup":
+						return "", fmt.Errorf("webhook denied")
+					case scenario == "deadline":
+						<-ctx.Done()
+					}
+					b, err := obj.MarshalJSON()
+					return string(b), err
+				}
+				return &kubetest.MockKubeApplier{ApplyResourceFunc: run}, func() {
+					cleanups++
+					if scenario == "cancel during cleanup" {
+						cancel()
+					}
+				}, nil
+			})
+			var events []RetryEvent
+			target := []*unstructured.Unstructured{contractPod()}
+			extra := contractPod()
+			switch scenario {
+			case "fail fast":
+				extra.SetName("new")
+				target = append(target, extra)
+			case "rejection before deadline":
+				extra.SetName("slow")
+				e.clusterCache = podCache{live: pod.DeepCopy, extra: extra.DeepCopy()}
+				target = append(target, extra)
+			}
+			out, err := e.Sync(ctx, "shop", target, SyncOptions{
+				Namespace: contractNamespace, ServerSide: true, FailFast: scenario == "fail fast",
+				OnRetry: func(ev RetryEvent) { events = append(events, ev) },
+			})
+			if attempts != cleanups || attempts == 0 {
+				t.Errorf("attempts=%d cleanups=%d", attempts, cleanups)
+			}
+			for _, obj := range target {
+				if scenario != "health timeout" && ops.GetLastResourceCommand(kube.GetResourceKey(obj)) != "" {
+					t.Errorf("applied %s despite failed or interrupted comparison", obj.GetName())
+				}
+			}
+			switch scenario {
+			case "fail fast":
+				if len(events) != 0 || err == nil || err.Error() != "comparison failed; nothing applied this attempt: /Pod/team-a/shop: webhook denied" {
+					t.Errorf("fail fast: %v, %v", events, err)
+				}
+			case "rejection before deadline":
+				timeout, ok := err.(*TimeoutError)
+				if !ok || !strings.Contains(timeout.LastFailure, "webhook denied") || len(events) != 0 {
+					t.Errorf("rejection before deadline: %v, %v", events, err)
+				}
+			case "cancel", "cancel during cleanup":
+				if err != context.Canceled || len(events) != 0 {
+					t.Errorf("cancel: %v, %v", events, err)
+				}
+			default:
+				timeout, ok := err.(*TimeoutError)
+				if !ok || attempts != 2 || timeout.Retries != 1 || len(events) == 0 || events[0].NextDelay != time.Second || !strings.Contains(events[0].Reason, "webhook denied") {
+					t.Fatalf("attempts=%d, events=%v, err=%v", attempts, events, err)
+				}
+				if scenario == "deadline" {
+					if timeout.LastFailure != events[0].Reason {
+						t.Errorf("lost comparison error: %v", err)
+					}
+				} else if timeout.LastFailure != "" || len(events) != 2 || !events[1].Recovered || out.Applied != 1 {
+					t.Errorf("health timeout after recovery: %+v, %v, %v", out, events, err)
 				}
 			}
 		})

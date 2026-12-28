@@ -54,7 +54,6 @@ type DiffOptions struct {
 	// Namespace defaults namespaced targets before matching them to live resources.
 	Namespace string
 	// ServerSide compares the API server's dry-run prediction with live state.
-	// A dry-run error falls back to the client diff for that resource only.
 	ServerSide bool
 }
 
@@ -68,7 +67,7 @@ func (e *Engine) Diff(ctx context.Context, app string, resources []*unstructured
 		return nil, fmt.Errorf("reading live state of %q: %w", app, err)
 	}
 	rec := sync.Reconcile(target, live, opts.Namespace, e.clusterCache)
-	d, cleanup, err := e.displayDiffer(opts.ServerSide)
+	d, cleanup, err := e.newDiffer(opts.ServerSide, true)
 	if err != nil {
 		return nil, err
 	}
@@ -94,19 +93,17 @@ func (e *Engine) LiveObjects(app, namespace string, resources []*unstructured.Un
 
 // A deletion can have Modified=false, so classify it by the missing target instead.
 func diffResources(ctx context.Context, rec sync.ReconciliationResult, prune bool, d *differ) ([]ResourceDiff, error) {
+	compared, _, err := d.diffArray(ctx, rec.Target, rec.Live)
+	if err != nil {
+		return nil, err
+	}
 	var out []ResourceDiff
 	for i := range rec.Target {
 		t, l := rec.Target[i], rec.Live[i]
-		if isHook(t) || isHook(l) {
+		if t == nil && (!prune || hook.IsHook(l) || pruningDisabled(l)) {
 			continue
 		}
-		if t == nil && (!prune || pruningDisabled(l)) {
-			continue
-		}
-		dr, err := d.classify(ctx, t, l)
-		if err != nil {
-			return nil, fmt.Errorf("diffing resource: %w", err)
-		}
+		dr := &compared.Diffs[i]
 		var rd ResourceDiff
 		switch {
 		case t != nil && l == nil:
@@ -145,10 +142,6 @@ func (d ResourceDiff) sortKey() string {
 
 func newResourceDiff(key kube.ResourceKey, typ DiffType) ResourceDiff {
 	return ResourceDiff{Group: key.Group, Kind: key.Kind, Namespace: key.Namespace, Name: key.Name, Type: typ}
-}
-
-func isHook(obj *unstructured.Unstructured) bool {
-	return obj != nil && hook.IsHook(obj)
 }
 
 // Server-owned fields do not represent changes to the rendered target.
