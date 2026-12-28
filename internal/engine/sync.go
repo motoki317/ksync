@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,12 +18,14 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/hook"
+	syncresource "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/resource"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // Match the engine's polling cadence while waiting for hooks or wave health.
@@ -42,7 +45,7 @@ type SyncOptions struct {
 	// ServerSide uses dry-run predictions for the initial apply set. Later health polls
 	// use a client diff to avoid an API round trip per resource per poll.
 	ServerSide bool
-	// AllowEmpty permits pruning all managed resources on an empty render. Only destroy opts in.
+	// AllowEmpty permits pruning eligible resources on an empty render. Only destroy opts in.
 	AllowEmpty bool
 	// FailFast returns the first operation failure so destroy does not retry a denied deletion.
 	FailFast bool
@@ -181,6 +184,24 @@ converge:
 		if err != nil {
 			return results, fmt.Errorf("reading live state of %q: %w", app, err)
 		}
+		if opts.Prune && opts.AllowEmpty && len(target) == 0 {
+			for key, obj := range live {
+				option := syncresource.GetAnnotationOptionValue(obj, common.AnnotationSyncOptions, common.SyncOptionDelete)
+				if (option != nil && *option == common.SyncValueFalse) || syncresource.HasAnnotationOption(obj, "helm.sh/resource-policy", "keep") {
+					delete(live, key)
+					continue
+				}
+				if !hook.IsHook(obj) {
+					continue
+				}
+				if err := e.releaseHook(ctx, obj); err != nil {
+					return results, fmt.Errorf("removing hook finalizer from %s: %w", key.String(), err)
+				}
+				// The engine skips hooks during prune, but destroy also owns interrupted hooks.
+				unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", common.AnnotationKeyHook)
+				unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", "helm.sh/hook")
+			}
+		}
 		recRes := sync.Reconcile(target, live, opts.Namespace, e.clusterCache)
 		var diffRes *diff.DiffResultList
 		if firstReconcile && ssd != nil {
@@ -287,6 +308,30 @@ converge:
 			}
 		}
 	}
+}
+
+func (e *Engine) releaseHook(ctx context.Context, obj *unstructured.Unstructured) error {
+	prune := syncresource.GetAnnotationOptionValue(obj, common.AnnotationSyncOptions, common.SyncOptionPrune)
+	if prune != nil && (*prune == common.SyncValueFalse || *prune == common.SyncValueConfirm) {
+		return nil
+	}
+	finalizers := obj.GetFinalizers()
+	i := slices.Index(finalizers, hook.HookFinalizer)
+	if i < 0 {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"resourceVersion": obj.GetResourceVersion(),
+		"finalizers":      slices.Delete(finalizers, i, i+1),
+	}})
+	if err != nil {
+		return err
+	}
+	_, err = e.kubectl.PatchResource(ctx, e.cfg, obj.GroupVersionKind(), obj.GetName(), obj.GetNamespace(), types.MergePatchType, patch)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func failFastError(reason string) error {
