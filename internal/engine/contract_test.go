@@ -1,18 +1,27 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"time"
+
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
 	sync "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/hook"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 )
 
@@ -188,5 +197,72 @@ func TestContract_EmptyHookPhaseResultReRuns(t *testing.T) {
 	}
 	if phase != common.OperationSucceeded {
 		t.Errorf("phase = %q, want %q: the re-applied task should reach Succeeded on a succeeding mock", phase, common.OperationSucceeded)
+	}
+}
+
+type podCache struct {
+	cache.ClusterCache
+	live func() *unstructured.Unstructured
+}
+
+func (podCache) IsNamespaced(schema.GroupKind) (bool, error) { return true, nil }
+
+func (c podCache) GetManagedLiveObjs([]*unstructured.Unstructured, func(*cache.Resource) bool) (map[kube.ResourceKey]*unstructured.Unstructured, error) {
+	return map[kube.ResourceKey]*unstructured.Unstructured{contractKey(): c.live()}, nil
+}
+
+func podEngine(t *testing.T, live func() *unstructured.Unstructured) *Engine {
+	return &Engine{cfg: &rest.Config{Host: discoveryServer(t).URL}, clusterCache: podCache{live: live}, kubectl: &kubetest.MockKubectlCmd{}}
+}
+
+type hookKubectl struct {
+	*kubetest.MockKubectlCmd
+	patch unstructured.Unstructured
+}
+
+func (k *hookKubectl) PatchResource(_ context.Context, _ *rest.Config, gvk schema.GroupVersionKind, name, namespace string, pt types.PatchType, patch []byte, _ ...string) (*unstructured.Unstructured, error) {
+	if pt != types.MergePatchType || kube.NewResourceKey(gvk.Group, gvk.Kind, namespace, name) != contractKey() {
+		return nil, fmt.Errorf("unexpected patch: %s %s %s %s", pt, gvk, namespace, name)
+	}
+	return &k.patch, json.Unmarshal(patch, &k.patch.Object)
+}
+
+func TestDestroyInterruptedHook(t *testing.T) {
+	pod := contractPod()
+	pod.SetResourceVersion("7")
+	pod.SetAnnotations(map[string]string{common.AnnotationKeyHook: "PostSync"})
+	pod.SetFinalizers([]string{hook.HookFinalizer, "example.com/cleanup"})
+	e := podEngine(t, pod.DeepCopy)
+	k := &hookKubectl{MockKubectlCmd: &kubetest.MockKubectlCmd{}}
+	e.kubectl = k
+	out, err := e.Sync(t.Context(), "shop", nil, SyncOptions{AllowEmpty: true, Prune: true, FailFast: true})
+	if err != nil || out.Pruned != 1 || k.patch.GetResourceVersion() != "7" || !slices.Equal(k.patch.GetFinalizers(), []string{"example.com/cleanup"}) {
+		t.Errorf("destroy: %+v, %v, finalizer patch: %v", out, err, k.patch.Object)
+	}
+}
+
+func TestDestroyRetention(t *testing.T) {
+	pod := contractPod()
+	e := podEngine(t, pod.DeepCopy)
+	for _, tc := range []struct {
+		annotations map[string]string
+		pruned      int
+	}{
+		{map[string]string{"example.com/note": "keep"}, 1},
+		{map[string]string{common.AnnotationKeyHook: "PostSync"}, 1},
+		{map[string]string{"helm.sh/hook": "pre-install"}, 1},
+		{map[string]string{common.AnnotationKeyHook: "PostSync", common.AnnotationSyncOptions: "Validate=false, Delete=false"}, 0},
+		{map[string]string{"helm.sh/hook": "pre-install", "helm.sh/resource-policy": "keep"}, 0},
+	} {
+		pod.SetAnnotations(tc.annotations)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		results, err := e.Sync(ctx, "shop", nil, SyncOptions{AllowEmpty: true, Prune: true, FailFast: true})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if results.Pruned != tc.pruned {
+			t.Errorf("destroy with %v: %+v", tc.annotations, results)
+		}
 	}
 }
