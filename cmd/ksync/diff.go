@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -20,7 +21,7 @@ type appDiff struct {
 	atSrcRef []string
 }
 
-func runDiff(path, kctx *string, prune, offline, clientDiff *bool, maxParallel *int, images stringSlice, names, profiles []string) error {
+func runDiff(ctx context.Context, path, kctx *string, prune, offline, clientDiff *bool, maxParallel *int, images stringSlice, names, profiles []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -80,7 +81,7 @@ func runDiff(path, kctx *string, prune, offline, clientDiff *bool, maxParallel *
 	}
 
 	results, err := renderConcurrently(apps, *maxParallel, func(app config.App) (appDiff, error) {
-		return diffApp(r, eng, lookup, app, cfg.NeededBuilds(app), selected, overrides, ownerTags, onRender, *prune, !*clientDiff)
+		return diffApp(ctx, r, eng, lookup, app, cfg.NeededBuilds(app), selected, overrides, ownerTags, onRender, *prune, !*clientDiff)
 	})
 	if err != nil {
 		return err
@@ -94,7 +95,7 @@ func runDiff(path, kctx *string, prune, offline, clientDiff *bool, maxParallel *
 }
 
 // Diff does not build images. Carry forward live dev tags to avoid per-build noise.
-func diffApp(r *render.Renderer, eng *engine.Engine, lookup func(string) (string, bool), app config.App, needed []config.BuildRef, selected map[string]bool, overrides map[string]render.Image, ownerTags map[string]map[string]string, onRender func(string, map[string]bool), prune, serverSide bool) (appDiff, error) {
+func diffApp(ctx context.Context, r *render.Renderer, eng *engine.Engine, lookup func(string) (string, bool), app config.App, needed []config.BuildRef, selected map[string]bool, overrides map[string]render.Image, ownerTags map[string]map[string]string, onRender func(string, map[string]bool), prune, serverSide bool) (appDiff, error) {
 	res, err := r.RenderApp(app, lookup)
 	if err != nil {
 		return appDiff{}, fmt.Errorf("app %s: %w", app.Name, err)
@@ -122,7 +123,7 @@ func diffApp(r *render.Renderer, eng *engine.Engine, lookup func(string) (string
 		}
 		carried = append(carried, consumerCarried...)
 	}
-	diffs, err := eng.Diff(app.Name, res.Objects, engine.DiffOptions{Prune: prune, Namespace: app.Namespace, ServerSide: serverSide})
+	diffs, err := eng.Diff(ctx, app.Name, res.Objects, engine.DiffOptions{Prune: prune, Namespace: app.Namespace, ServerSide: serverSide})
 	if err != nil {
 		return appDiff{}, fmt.Errorf("app %s: %w", app.Name, err)
 	}

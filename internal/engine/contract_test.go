@@ -7,14 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	sync "github.com/argoproj/argo-cd/gitops-engine/pkg/sync"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/sync/common"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube/kubetest"
+	sync "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
-	"k8s.io/kubectl/pkg/util/openapi"
 )
 
 // Retry depends on gitops-engine behavior that can change without breaking its Go API.
@@ -30,7 +29,7 @@ type recordingKubectl struct {
 	ops *kubetest.MockResourceOps
 }
 
-func (k *recordingKubectl) ManageResources(*rest.Config, openapi.Resources) (kube.ResourceOperations, func(), error) {
+func (k *recordingKubectl) ManageResources(*rest.Config) (kube.ResourceOperations, func(), error) {
 	return k.ops, func() {}, nil
 }
 
@@ -110,7 +109,7 @@ func runContractSync(t *testing.T, seeded []common.ResourceSyncResult) (common.O
 		Live:   []*unstructured.Unstructured{nil},
 	}
 	syncCtx, cleanup, err := sync.NewSyncContext(
-		"contract-rev", recRes, cfg, cfg, kubectl, contractNamespace, nil,
+		"contract-rev", recRes, cfg, cfg, kubectl, contractNamespace,
 		sync.WithServerSideApply(true),
 		sync.WithInitialState(common.OperationRunning, "", seeded, metav1.Now()),
 	)
@@ -119,7 +118,7 @@ func runContractSync(t *testing.T, seeded []common.ResourceSyncResult) (common.O
 	}
 	defer cleanup()
 
-	syncCtx.Sync()
+	syncCtx.Sync(t.Context())
 
 	phase, message, _ := syncCtx.GetState()
 	applied := ops.GetLastResourceCommand(contractKey()) == "apply"
@@ -133,11 +132,11 @@ func TestContract_CompletedUnsuccessfulResultShortCircuits(t *testing.T) {
 		t.Errorf("phase = %q, want %q: a carried completed-unsuccessful result must short-circuit to Failed", phase, common.OperationFailed)
 	}
 	if applied {
-		t.Error("apply was invoked: the short-circuit must NOT re-run the failed task (sync_context.go:619-625)")
+		t.Error("apply was invoked: the short-circuit must NOT re-run the failed task")
 	}
 	// Invalid discovery also yields Failed, but with a different message.
 	if !strings.Contains(message, "completed unsuccessfully") {
-		t.Errorf("Failed for the wrong reason: message = %q, want the sync_context.go:623 short-circuit (%q)", message, "completed unsuccessfully")
+		t.Errorf("Failed for the wrong reason: message = %q, want the carried failure (%q)", message, "completed unsuccessfully")
 	}
 }
 
@@ -150,7 +149,7 @@ func TestContract_StrippedResultReRuns(t *testing.T) {
 	phase, _, applied := runContractSync(t, seeded)
 
 	if !applied {
-		t.Error("apply was NOT invoked: a stripped (pending) task must be re-applied (sync_context.go:629)")
+		t.Error("apply was NOT invoked: a stripped (pending) task must be re-applied")
 	}
 	if phase != common.OperationSucceeded {
 		t.Errorf("phase = %q, want %q: the re-applied task should reach Succeeded on a succeeding mock", phase, common.OperationSucceeded)
@@ -185,7 +184,7 @@ func TestContract_EmptyHookPhaseResultReRuns(t *testing.T) {
 	phase, _, applied := runContractSync(t, kept)
 
 	if !applied {
-		t.Error("apply was NOT invoked: a result with empty HookPhase is pending and must re-run (sync_context.go:1133, sync_task.go:94)")
+		t.Error("apply was NOT invoked: a result with empty HookPhase is pending and must re-run")
 	}
 	if phase != common.OperationSucceeded {
 		t.Errorf("phase = %q, want %q: the re-applied task should reach Succeeded on a succeeding mock", phase, common.OperationSucceeded)

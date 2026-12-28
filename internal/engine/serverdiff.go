@@ -1,11 +1,10 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/diff"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/tracing"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -18,26 +17,23 @@ type differ struct {
 	log        logr.Logger
 }
 
-// The engine masks Secret values on successful server-side updates, not on shallow
-// creates, prunes or client-side fallback. Only skip display masking in the first case.
-func (d *differ) classify(config, live *unstructured.Unstructured) (dr *diff.DiffResult, serverMasked bool, err error) {
+func (d *differ) classify(ctx context.Context, config, live *unstructured.Unstructured) (*diff.DiffResult, error) {
 	if d.serverSide {
 		opts := append([]diff.Option{diff.WithLogr(d.log), diff.WithNormalizer(noiseNormalizer{stripLabel: d.stripLabel})}, d.serverOpts...)
-		r, e := diff.Diff(config, live, opts...)
+		r, e := diff.Diff(ctx, config, live, opts...)
 		if e == nil {
-			return r, config != nil && live != nil, nil
+			return r, nil
 		}
 		d.log.V(1).Info("server-side diff failed; using client-side for this resource", "error", e.Error())
 	}
-	r, e := diff.Diff(normalizeForDiff(config, d.stripLabel), normalizeForDiff(live, d.stripLabel), diff.WithLogr(d.log))
-	return r, false, e
+	return diff.Diff(ctx, normalizeForDiff(config, d.stripLabel), normalizeForDiff(live, d.stripLabel), diff.WithLogr(d.log))
 }
 
 // The engine's modification checker expects one diff per target/live pair in input order.
-func (d *differ) diffArray(configs, lives []*unstructured.Unstructured) (*diff.DiffResultList, error) {
+func (d *differ) diffArray(ctx context.Context, configs, lives []*unstructured.Unstructured) (*diff.DiffResultList, error) {
 	out := &diff.DiffResultList{Diffs: make([]diff.DiffResult, len(configs))}
 	for i := range configs {
-		dr, _, err := d.classify(configs[i], lives[i])
+		dr, err := d.classify(ctx, configs[i], lives[i])
 		if err != nil {
 			return nil, err
 		}
@@ -64,7 +60,7 @@ func (e *Engine) newDiffer(serverSide, stripLabel bool) (*differ, func(), error)
 	}
 	// Server-side diff needs predicted-object JSON. ManageResources emits kubectl status
 	// text instead, which forces a client-side fallback.
-	applier, cleanup, err := kube.ManageServerSideDiffDryRuns(e.cfg, e.clusterCache.GetOpenAPISchema(), tracing.NopTracer{}, e.log, nil)
+	applier, cleanup, err := e.kubectl.ManageServerSideDiffDryRuns(e.cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("preparing server-side diff: %w", err)
 	}

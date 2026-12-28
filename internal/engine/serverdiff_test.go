@@ -18,7 +18,7 @@ func TestClassify_TrackingLabelByContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	dr, _, err := apply.classify(target, live)
+	dr, err := apply.classify(t.Context(), target, live)
 	if err != nil {
 		t.Fatalf("classify: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestClassify_TrackingLabelByContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	dr, _, err = display.classify(target, live)
+	dr, err = display.classify(t.Context(), target, live)
 	if err != nil {
 		t.Fatalf("classify: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestDiffArray_AlignsAndAggregates(t *testing.T) {
 		cmWithData("team-a", "b", map[string]string{"k": "same"}),
 	}
 
-	drl, err := clientDiffer().diffArray(configs, lives)
+	drl, err := clientDiffer().diffArray(t.Context(), configs, lives)
 	if err != nil {
 		t.Fatalf("diffArray: %v", err)
 	}

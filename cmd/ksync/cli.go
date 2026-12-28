@@ -154,8 +154,8 @@ func newDiffCmd() *cobra.Command {
 		Long:    diffLong,
 		Example: diffExample,
 		GroupID: groupCommands,
-		RunE: func(_ *cobra.Command, names []string) error {
-			return runDiff(path, kctx, prune, offline, cliD, maxParallel, *images, names, profiles())
+		RunE: func(cmd *cobra.Command, names []string) error {
+			return runDiff(cmd.Context(), path, kctx, prune, offline, cliD, maxParallel, *images, names, profiles())
 		},
 	}
 	f := cmd.Flags()
